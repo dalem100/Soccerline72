@@ -9,6 +9,8 @@
   const state = loadState();
   let selectedMove = null;
   let drag = null;
+  let pendingTap = null;
+  let suppressNextClick = false;
   let reoptimizeBlockNumber = null;
 
   function defaultState() {
@@ -216,10 +218,9 @@
     token.className = `player-token${locked ? " locked" : ""}${selectedMove?.playerId === id && selectedMove?.blockNumber === blockNumber ? " selected" : ""}`;
     token.dataset.playerId = id; token.dataset.sourceKind = sourceKind; token.dataset.block = String(blockNumber); token.dataset.role = role;
     token.tabIndex = 0; token.setAttribute("role", "button");
-    token.setAttribute("aria-label", `${player.name}, rapidité ${player.speed}, technique ${player.technique}${locked ? ", verrouillée" : ""}`);
+    token.setAttribute("aria-label", `${player.name}, ${role}${locked ? ", verrouillée" : ""}`);
     const name = document.createElement("span"); name.textContent = player.name;
-    const ratings = document.createElement("small"); ratings.textContent = `R${player.speed}/T${player.technique}`;
-    token.append(name, ratings); return token;
+    token.appendChild(name); return token;
   }
 
   function createPosition(role, id, blockNumber, sourceKind) {
@@ -341,7 +342,71 @@
       actions.append(reoptimize, played, unlock);
       card.append(head, field, balance, bench, actions); blocks.appendChild(card);
     });
-    renderWarningsAndQuality(); renderInjuryControls(); renderRegenerationControls();
+    renderWarningsAndQuality(); renderInjuryControls(); renderRegenerationControls(); renderPrintLayout();
+  }
+
+  function printPosition(block, role) {
+    const position = document.createElement("div");
+    position.className = `print-position print-${role.toLowerCase()}`;
+    const label = document.createElement("strong"); label.textContent = role;
+    const name = document.createElement("span"); name.textContent = nameOf(role === "GK" ? block.goalkeeperId : block.assignments?.[role]);
+    position.append(label, name);
+    return position;
+  }
+
+  function printBlock(block) {
+    const card = document.createElement("section"); card.className = "print-block";
+    const title = document.createElement("h3"); title.textContent = `Bloc ${block.number}`;
+    const lineup = document.createElement("div"); lineup.className = "print-lineup";
+    [...P.POSITIONS, "GK"].forEach(role => lineup.appendChild(printPosition(block, role)));
+    const bench = document.createElement("p"); bench.className = "print-bench";
+    const benchNames = (block.bench || []).map(nameOf);
+    const benchLabel = document.createElement("strong"); benchLabel.textContent = "Banc : ";
+    bench.append(benchLabel, document.createTextNode(benchNames.length ? benchNames.join(" · ") : "Aucune remplaçante"));
+    card.append(title, lineup, bench);
+    return card;
+  }
+
+  function printChanges(before, after) {
+    const group = document.createElement("section"); group.className = "print-change-group";
+    const title = document.createElement("h4"); title.textContent = `Bloc ${before.number} → Bloc ${after.number}`;
+    const list = document.createElement("ul");
+    ["GK", ...P.POSITIONS].forEach(role => {
+      const oldId = role === "GK" ? before.goalkeeperId : before.assignments?.[role];
+      const newId = role === "GK" ? after.goalkeeperId : after.assignments?.[role];
+      if (oldId === newId) return;
+      const item = document.createElement("li");
+      item.textContent = `${role} : ${nameOf(newId)} remplace ${nameOf(oldId)}`;
+      list.appendChild(item);
+    });
+    if (!list.children.length) {
+      const item = document.createElement("li"); item.textContent = "Aucun changement"; list.appendChild(item);
+    }
+    group.append(title, list);
+    return group;
+  }
+
+  function renderPrintLayout() {
+    const layout = $("#printLayout");
+    if (!layout || !state.plan?.blocks?.length) return;
+    layout.textContent = "";
+    const heading = document.createElement("header"); heading.className = "print-title";
+    const title = document.createElement("h1"); title.textContent = "Alignements Soccer 7 - 3 périodes";
+    const subtitle = document.createElement("p"); subtitle.textContent = `Proposition ${state.proposalNumber || 1}`;
+    heading.append(title, subtitle); layout.appendChild(heading);
+    for (let period = 1; period <= 3; period += 1) {
+      const firstIndex = (period - 1) * 2;
+      const first = state.plan.blocks[firstIndex], second = state.plan.blocks[firstIndex + 1];
+      if (!first || !second) continue;
+      const periodSection = document.createElement("section"); periodSection.className = "print-period";
+      const periodTitle = document.createElement("h2"); periodTitle.textContent = `Période ${period}`;
+      const grid = document.createElement("div"); grid.className = "print-period-grid";
+      const changes = document.createElement("div"); changes.className = "print-changes";
+      changes.appendChild(printChanges(first, second));
+      if (state.plan.blocks[firstIndex + 2]) changes.appendChild(printChanges(second, state.plan.blocks[firstIndex + 2]));
+      grid.append(printBlock(first), printBlock(second), changes);
+      periodSection.append(periodTitle, grid); layout.appendChild(periodSection);
+    }
   }
 
   function renderWarningsAndQuality() {
@@ -520,28 +585,58 @@
     const token = event.target.closest(".player-token");
     if (!token || event.button > 0) return;
     const source = sourceFromToken(token);
+    if (selectedMove && (selectedMove.playerId !== source.playerId || selectedMove.blockNumber !== source.blockNumber)) {
+      const target = targetFromElement(token);
+      if (target) { event.preventDefault(); pendingTap = { source: selectedMove, target, pointerId: event.pointerId }; return; }
+    }
     if (source.sourceKind === "plan" && state.playedBlocks.includes(source.blockNumber)) return;
-    drag = { source, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+    drag = { source, token, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+    token.classList.add("drag-source");
     token.setPointerCapture?.(event.pointerId);
   }
   function pointerMove(event) {
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 7) drag.moved = true;
+    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > (event.pointerType === "touch" ? 5 : 7)) {
+      drag.moved = true;
+      document.body.classList.add("dragging-player");
+      navigator.vibrate?.(18);
+    }
     if (!drag.moved) return;
     event.preventDefault();
-    const ghost = $("#dragGhost"); ghost.textContent = nameOf(drag.source.playerId); ghost.classList.add("active"); ghost.style.left = `${event.clientX}px`; ghost.style.top = `${event.clientY}px`;
+    const ghost = $("#dragGhost"); ghost.textContent = nameOf(drag.source.playerId); ghost.classList.add("active"); ghost.style.left = `${event.clientX}px`; ghost.style.top = `${Math.max(28, event.clientY - 54)}px`;
     $$(".drop-active").forEach(el => el.classList.remove("drop-active"));
     document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-drop-kind]")?.classList.add("drop-active");
   }
   function pointerUp(event) {
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const current = drag; drag = null; $("#dragGhost").classList.remove("active"); $$(".drop-active").forEach(el => el.classList.remove("drop-active"));
-    if (current.moved) { const target = targetFromElement(document.elementFromPoint(event.clientX, event.clientY)); if (target) resolveMove(current.source, target); return; }
+    if (pendingTap && pendingTap.pointerId === event.pointerId) {
+      const move = pendingTap; pendingTap = null; selectedMove = null; suppressNextClick = true; resolveMove(move.source, move.target); return;
+    }
+    if (!drag) {
+      if (selectedMove && !event.target.closest?.(".player-token")) {
+        const target = targetFromElement(event.target);
+        if (target) { const source = selectedMove; selectedMove = null; resolveMove(source, target); }
+      }
+      return;
+    }
+    if (drag.pointerId !== event.pointerId) return;
+    const current = drag; drag = null; current.token?.classList.remove("drag-source"); document.body.classList.remove("dragging-player"); $("#dragGhost").classList.remove("active"); $$(".drop-active").forEach(el => el.classList.remove("drop-active"));
+    if (current.moved) {
+      suppressNextClick = true;
+      const target = targetFromElement(document.elementFromPoint(event.clientX, event.clientY));
+      if (target) { navigator.vibrate?.(12); resolveMove(current.source, target); }
+      else { selectedMove = current.source; renderFirstBlockBuilder(); renderPlan(); showStatus("Joueuse sélectionnée. Touchez maintenant une position ou le banc."); }
+      return;
+    }
     selectedMove = selectedMove?.playerId === current.source.playerId && selectedMove?.blockNumber === current.source.blockNumber ? null : current.source;
     renderFirstBlockBuilder(); renderPlan();
   }
   function targetClick(event) {
-    if (!selectedMove || event.target.closest(".player-token")) return;
+    if (!selectedMove) return;
+    const clickedToken = event.target.closest(".player-token");
+    if (clickedToken) {
+      const clickedSource = sourceFromToken(clickedToken);
+      if (clickedSource.playerId === selectedMove.playerId && clickedSource.blockNumber === selectedMove.blockNumber) return;
+    }
     const target = targetFromElement(event.target); if (!target) return;
     const source = selectedMove; selectedMove = null; resolveMove(source, target);
   }
@@ -602,6 +697,7 @@
   async function exportJson() { await shareOrDownload(`sauvegarde_soccer7_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state, null, 2), "application/json"); }
 
   function bindEvents() {
+    document.addEventListener("click", event => { if (suppressNextClick) { suppressNextClick = false; event.preventDefault(); event.stopImmediatePropagation(); } }, true);
     $$(".tab").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     $$(".go-roster").forEach(b => b.addEventListener("click", () => switchTab("effectif")));
     $("#addPlayer").addEventListener("click", () => openPlayerDialog());
@@ -618,7 +714,7 @@
     $("#resetFirstBlock").addEventListener("click", () => { delete state.locks[1]; renderAll(); showStatus("Préparation manuelle du bloc 1 réinitialisée."); });
     $("#regeneratePlan").addEventListener("click", regenerateAlternative);
     $("#applyInjury").addEventListener("click", applyInjury);
-    $("#printPlan").addEventListener("click", () => window.print());
+    $("#printPlan").addEventListener("click", () => { renderPrintLayout(); requestAnimationFrame(() => window.print()); });
     $("#exportCsv").addEventListener("click", exportCsv); $("#exportLineupCsv").addEventListener("click", exportLineupCsv); $("#exportJson").addEventListener("click", exportJson);
     $("#csvInput").addEventListener("change", e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ""; });
     $("#installHelp").addEventListener("click", () => $("#installDialog").showModal()); $("#closeInstall").addEventListener("click", () => $("#installDialog").close());
@@ -626,7 +722,7 @@
     $("#reoptimizeFollowing").addEventListener("click", () => runReoptimization("following"));
     $("#reoptimizeRest").addEventListener("click", () => runReoptimization("rest"));
     $("#reoptimizeCancel").addEventListener("click", () => $("#reoptimizeDialog").close());
-    document.addEventListener("pointerdown", pointerDown); document.addEventListener("pointermove", pointerMove, { passive: false }); document.addEventListener("pointerup", pointerUp); document.addEventListener("pointercancel", () => { drag = null; $("#dragGhost").classList.remove("active"); });
+    document.addEventListener("pointerdown", pointerDown); document.addEventListener("pointermove", pointerMove, { passive: false }); document.addEventListener("pointerup", pointerUp); document.addEventListener("pointercancel", () => { drag?.token?.classList.remove("drag-source"); drag = null; pendingTap = null; document.body.classList.remove("dragging-player"); $("#dragGhost").classList.remove("active"); $$(".drop-active").forEach(el => el.classList.remove("drop-active")); });
     document.addEventListener("click", targetClick);
     document.addEventListener("keydown", event => {
       if (!["Enter", " "].includes(event.key)) return;

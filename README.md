@@ -1,8 +1,15 @@
-# Alignements Soccer 7 — application complète (version 2.1)
+# Alignements Soccer 7 — application complète (version 2.2)
 
 Cette version transforme le script Python en application web progressive (PWA) installable sur l’écran d’accueil d’un iPhone. Elle ne nécessite ni abonnement, ni serveur applicatif, ni compte Apple Developer. Après la première ouverture, elle fonctionne hors connexion.
 
-La version 2.1 repart directement de l’application 1.1 complète. Elle conserve toutes les fonctions historiques ci-dessous et ajoute les placements manuels, le déplacement tactile, les verrouillages, la réoptimisation et des propositions réellement différentes.
+La version 2.2 repart directement de l’application 2.1 complète. Elle conserve toutes les fonctions historiques et améliore l’utilisation des terrains sur iPhone ainsi que l’impression PDF.
+
+## Nouveautés de la version 2.2
+
+- Les terrains affichent uniquement le poste et le nom de la joueuse. Les notes de rapidité et de technique restent disponibles dans l’effectif, le bilan et les calculs du moteur.
+- Les éléments déplaçables sont plus compacts, ne coupent plus les noms en lettres verticales et la cible suivie pendant un glissement apparaît au-dessus du doigt.
+- Le glisser-déposer tactile met en évidence les destinations. Si le doigt est relâché hors d’une cible, la joueuse reste sélectionnée et il suffit de toucher sa destination.
+- L’impression utilise une feuille paysage minimaliste d’une page : trois périodes, deux blocs par période, postes et noms, bancs et changements entre les blocs.
 
 ## Nouveautés de la version 2.1
 

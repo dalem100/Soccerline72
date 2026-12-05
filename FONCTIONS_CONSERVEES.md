@@ -1,4 +1,4 @@
-# Fonctions conservées — Alignements Soccer 7 v2.1
+# Fonctions conservées — Alignements Soccer 7 v2.2
 
 Cette version a été construite à partir de l’archive originale `alignements-soccer7-iphone-v1.1.0`, et non à partir de la version 2.0 réduite.
 
