@@ -1,16 +1,15 @@
 {
   "name": "Alignements Soccer 7",
   "short_name": "Soccer 7",
-  "description": "Alignements interactifs de soccer à 7, utilisables hors ligne.",
+  "description": "Générateur hors ligne d’alignements de soccer à 7 avec réajustement en cours de match.",
   "lang": "fr-CA",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
-  "background_color": "#f6f3eb",
-  "theme_color": "#075c45",
+  "background_color": "#f6f4ed",
+  "theme_color": "#0d5f48",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }

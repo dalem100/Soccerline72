@@ -1,11 +1,11 @@
 {
-  "name": "alignements-soccer-7",
-  "version": "2.0.0",
+  "name": "alignements-soccer7-iphone",
+  "version": "2.1.0",
   "private": true,
-  "description": "Application Web hors ligne d’alignements interactifs de soccer à 7.",
+  "description": "Application web progressive hors ligne pour les alignements de soccer à 7.",
   "scripts": {
-    "test": "node tests/planner.test.js",
-    "serve": "python3 -m http.server 8080"
+    "test": "node tests/planner.test.js && node tests/v2.1-features.test.js",
+    "check": "node --check planner.js && node --check app.js && node --check sw.js"
   },
   "license": "MIT"
 }

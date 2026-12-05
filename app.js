@@ -1,820 +1,641 @@
 (() => {
   "use strict";
+  const P = window.Soccer7Planner;
+  const STORAGE_KEY = "soccer7-mobile-v1";
+  const ALL_POSITIONS = ["GK", ...P.POSITIONS, "ALL"];
+  const $ = selector => document.querySelector(selector);
+  const $$ = selector => [...document.querySelectorAll(selector)];
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const state = loadState();
+  let selectedMove = null;
+  let drag = null;
+  let reoptimizeBlockNumber = null;
 
-  const P = window.SoccerPlanner;
-  const STORAGE_KEY = "soccer7-alignements-v2";
-  const APP_VERSION = "2.0.0";
-  const positionNames = { G: "Gardienne", DG: "Défense gauche", DC: "Défense centre", DD: "Défense droite", MG: "Milieu gauche", MC: "Milieu centre", MD: "Milieu droite" };
-  const $ = (selector, root = document) => root.querySelector(selector);
-  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-  const cloneJson = (value) => JSON.parse(JSON.stringify(value));
-
-  function uid() {
-    return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  }
-
-  function initialState() {
+  function defaultState() {
     return {
-      version: APP_VERSION,
-      players: [],
-      strict: true,
-      keeperChoices: [null, null, null],
-      plan: null,
-      locks: {},
-      playedBlocks: [],
-      proposals: [],
-      proposalIndex: -1,
-      lastEvaluation: null,
-      lastDistance: null,
-      activeTab: "effectif",
+      players: [], periodGoalkeepers: [null, null, null], strict: true, plan: null, proposalNumber: 0,
+      locks: {}, playedBlocks: [], proposalHistory: [], proposalIndex: -1
     };
   }
 
   function loadState() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (!saved || !Array.isArray(saved.players)) return initialState();
+      if (!saved || !Array.isArray(saved.players)) return defaultState();
       return {
-        ...initialState(),
-        ...saved,
-        players: saved.players.map((player) => ({ present: true, goalkeeper: false, positions: [], ...player })),
-        locks: saved.locks || {},
-        playedBlocks: saved.playedBlocks || [],
-        proposals: saved.proposals || [],
+        ...defaultState(), ...saved,
+        players: saved.players.map(P.sanitizePlayer),
+        locks: P.normalizeLocks(saved.locks),
+        playedBlocks: Array.isArray(saved.playedBlocks) ? saved.playedBlocks.map(Number) : [],
+        proposalHistory: Array.isArray(saved.proposalHistory) ? saved.proposalHistory : []
       };
-    } catch (_) {
-      return initialState();
-    }
+    } catch (_) { return defaultState(); }
   }
 
-  let state = loadState();
-  let deferredInstallPrompt = null;
-  let selectedMove = null;
-  let pendingConflict = null;
-  let drag = null;
+  function saveState() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  function uid() { return `j_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; }
+  function playerById(id) { return state.players.find(p => p.id === id); }
+  function nameOf(id) { return playerById(id)?.name || "Poste vacant"; }
+  function presentPlayers() { return state.players.filter(p => p.present); }
 
-  function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, version: APP_VERSION }));
-  }
-
-  function announce(message, type = "success") {
-    const el = $("#status");
-    el.textContent = message || "";
-    el.className = `status ${message ? type : ""}`;
-    if (message) window.setTimeout(() => {
-      if (el.textContent === message) announce("");
-    }, type === "error" ? 7000 : 4500);
-  }
-
-  function presentPlayers() {
-    return state.players.filter((player) => player.present !== false);
-  }
-
-  function getPlayer(id) {
-    return state.players.find((player) => player.id === id) || null;
-  }
-
-  function invalidatePlan(message = "L’effectif a changé : générez un nouvel alignement.") {
-    state.plan = null;
-    state.proposals = [];
-    state.proposalIndex = -1;
-    state.playedBlocks = [];
-    state.lastEvaluation = null;
-    state.lastDistance = null;
-    state.locks = {};
-    saveState();
-    announce(message, "warning");
-  }
-
-  function switchTab(name) {
-    state.activeTab = name;
-    $$(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === name));
-    $$(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.id === `tab-${name}`));
-    saveState();
-    if (name === "match") renderMatch();
-    if (name === "bilan") renderSummary();
+  function showStatus(message, error = false) {
+    const box = $("#status");
+    box.textContent = message;
+    box.className = `status show${error ? " error" : ""}`;
+    clearTimeout(showStatus.timer);
+    showStatus.timer = setTimeout(() => box.classList.remove("show"), error ? 8000 : 4200);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function playerToken(player, context = {}) {
-    const token = document.createElement("div");
-    token.className = `player-token${context.locked ? " locked" : ""}${selectedMove && selectedMove.playerId === player.id && selectedMove.blockIndex === context.blockIndex ? " selected" : ""}`;
-    token.dataset.playerId = player.id;
-    token.dataset.sourceKind = context.sourceKind || "pool";
-    if (context.blockIndex != null) token.dataset.blockIndex = String(context.blockIndex);
-    if (context.position) token.dataset.position = context.position;
-    token.setAttribute("role", "button");
-    token.setAttribute("tabindex", "0");
-    token.setAttribute("aria-label", `${player.name}${context.position ? `, ${positionNames[context.position] || context.position}` : ""}${context.locked ? ", verrouillée" : ""}`);
-    const jersey = document.createElement("span");
-    jersey.className = "jersey";
-    jersey.textContent = player.number === "" || player.number == null ? "–" : player.number;
-    const name = document.createElement("span");
-    name.textContent = player.name;
-    token.append(jersey, name);
-    return token;
+  function switchTab(id) {
+    $$(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+    $$(".panel").forEach(p => p.classList.toggle("active", p.id === id));
+    if (id === "match") renderFirstBlockBuilder();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function renderAll() {
+    renderRoster();
+    renderKeeperSelects();
+    renderFirstBlockBuilder();
+    renderPlan();
+    renderSummary();
+    saveState();
+  }
+
+  function clearPlanning({ keepFirstBlock = false } = {}) {
+    state.plan = null;
+    state.proposalNumber = 0;
+    state.playedBlocks = [];
+    state.proposalHistory = [];
+    state.proposalIndex = -1;
+    if (keepFirstBlock) {
+      const first = state.locks[1];
+      state.locks = first ? { 1: first } : {};
+    } else state.locks = {};
   }
 
   function renderRoster() {
     const list = $("#rosterList");
-    list.innerHTML = "";
-    $("#rosterEmpty").classList.toggle("hidden", state.players.length > 0);
-    state.players.forEach((player) => {
-      const row = document.createElement("div");
-      row.className = `player-row${player.present ? "" : " absent"}`;
-      const number = document.createElement("span");
-      number.className = "player-number";
-      number.textContent = player.number === "" || player.number == null ? "–" : player.number;
-      const meta = document.createElement("div");
-      meta.className = "player-meta";
-      const strong = document.createElement("strong");
-      strong.textContent = player.name;
-      const small = document.createElement("small");
-      small.textContent = `${player.present ? "Présente" : "Absente"} · ${player.positions.join(", ") || "Aucune position"}${player.goalkeeper ? " · Gardienne" : ""}`;
-      meta.append(strong, small);
-      const actions = document.createElement("div");
-      actions.className = "player-actions";
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.textContent = player.present ? "Absente" : "Présente";
-      toggle.addEventListener("click", () => {
-        player.present = !player.present;
-        invalidatePlan();
-        renderAll();
-      });
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.textContent = "Modifier";
-      edit.addEventListener("click", () => openPlayerDialog(player));
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "Supprimer";
-      remove.className = "danger-outline";
-      remove.addEventListener("click", () => {
-        if (!confirm(`Supprimer ${player.name} ?`)) return;
-        state.players = state.players.filter((item) => item.id !== player.id);
-        invalidatePlan();
-        renderAll();
-      });
-      actions.append(toggle, edit, remove);
-      row.append(number, meta, actions);
-      list.append(row);
+    list.textContent = "";
+    const template = $("#playerCardTemplate");
+    state.players.forEach(player => {
+      const card = template.content.firstElementChild.cloneNode(true);
+      card.dataset.id = player.id;
+      card.classList.toggle("absent", !player.present);
+      card.querySelector(".player-card-name").textContent = player.name || "Sans nom";
+      const positions = player.positions.map(p => p === "ALL" ? "Toutes" : p).join(" · ") || "Aucune position";
+      const flags = [player.present ? "Présente" : "Absente", player.goalkeeper ? "Gardienne" : null].filter(Boolean).join(" · ");
+      card.querySelector(".player-card-meta").textContent = `${positions} — ${flags} — Rap. ${player.speed} / Tech. ${player.technique}`;
+      card.querySelector(".edit-player").addEventListener("click", () => openPlayerDialog(player.id));
+      card.querySelector(".remove-player").addEventListener("click", () => removePlayer(player.id));
+      list.appendChild(card);
     });
+    if (!state.players.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.innerHTML = "<h3>Effectif vide</h3><p>Ajoutez les joueuses une à une ou importez un CSV.</p>";
+      list.appendChild(empty);
+    }
     const count = presentPlayers().length;
-    $("#presentCount").textContent = `${count} présente${count > 1 ? "s" : ""}`;
-    renderKeeperOptions();
+    $("#rosterCount").textContent = `${count} présente${count > 1 ? "s" : ""}`;
+    $("#strictPositions").checked = state.strict;
   }
 
-  function renderKeeperOptions() {
-    const keepers = presentPlayers().filter((player) => player.goalkeeper || player.positions.includes("G"));
-    [1, 2, 3].forEach((period) => {
-      const select = $(`#keeper${period}`);
-      const current = state.keeperChoices[period - 1];
-      select.innerHTML = '<option value="">Choix automatique</option>';
-      keepers.forEach((player) => {
-        const option = document.createElement("option");
-        option.value = player.id;
-        option.textContent = player.name;
-        option.selected = player.id === current;
-        select.append(option);
+  function renderKeeperSelects() {
+    const eligible = state.players.filter(p => p.present && (p.goalkeeper || p.positions.includes("GK") || p.positions.includes("ALL")));
+    for (let i = 0; i < 3; i += 1) {
+      const select = $(`#keeper${i + 1}`), current = state.periodGoalkeepers[i];
+      select.textContent = "";
+      select.add(new Option("Choix automatique", ""));
+      eligible.forEach(p => select.add(new Option(`${p.name} — Rap. ${p.speed} / Tech. ${p.technique}`, p.id)));
+      select.value = eligible.some(p => p.id === current) ? current : "";
+    }
+  }
+
+  function openPlayerDialog(id = null) {
+    const player = id ? playerById(id) : P.sanitizePlayer({ id: uid(), name: "", positions: [], speed: 3, technique: 3, present: true, goalkeeper: false });
+    $("#playerDialogTitle").textContent = id ? "Modifier la joueuse" : "Ajouter une joueuse";
+    $("#playerId").value = id || "";
+    $("#playerName").value = player.name;
+    $("#playerSpeed").value = player.speed;
+    $("#playerTechnique").value = player.technique;
+    $("#playerPresent").checked = player.present;
+    $("#playerGoalkeeper").checked = player.goalkeeper;
+    const checks = $("#positionChecks");
+    checks.textContent = "";
+    ALL_POSITIONS.forEach(pos => {
+      const label = document.createElement("label"), input = document.createElement("input");
+      input.type = "checkbox"; input.value = pos; input.checked = player.positions.includes(pos);
+      input.addEventListener("change", () => {
+        if (pos === "ALL" && input.checked) checks.querySelectorAll("input:not([value='ALL'])").forEach(c => { c.checked = false; });
+        if (pos !== "ALL" && input.checked) checks.querySelector("input[value='ALL']").checked = false;
       });
-      if (current && !keepers.some((player) => player.id === current)) state.keeperChoices[period - 1] = null;
+      label.append(input, document.createTextNode(pos === "ALL" ? "Toutes" : `${pos} — ${P.POSITION_LABELS[pos]}`));
+      checks.appendChild(label);
     });
-  }
-
-  function openPlayerDialog(player = null) {
-    $("#playerDialogTitle").textContent = player ? "Modifier une joueuse" : "Ajouter une joueuse";
-    $("#playerId").value = player ? player.id : "";
-    $("#playerName").value = player ? player.name : "";
-    $("#playerNumber").value = player && player.number != null ? player.number : "";
-    $("#playerPresent").checked = player ? player.present !== false : true;
-    $("#playerGoalkeeper").checked = player ? Boolean(player.goalkeeper) : false;
-    $$("#positionChoices input").forEach((input) => { input.checked = player ? player.positions.includes(input.value) : false; });
     $("#playerDialog").showModal();
-    $("#playerName").focus();
+    setTimeout(() => $("#playerName").focus(), 50);
   }
 
-  function savePlayerFromForm(event) {
+  function savePlayerFromDialog(event) {
     event.preventDefault();
-    const id = $("#playerId").value;
-    const name = $("#playerName").value.trim();
-    const positions = $$("#positionChoices input:checked").map((input) => input.value);
-    if (!name) return;
-    if (!positions.length) {
-      announce("Choisissez au moins une position.", "error");
-      return;
-    }
-    const data = {
-      id: id || uid(),
-      name,
-      number: $("#playerNumber").value,
-      present: $("#playerPresent").checked,
-      goalkeeper: $("#playerGoalkeeper").checked,
-      positions,
-    };
-    const index = state.players.findIndex((player) => player.id === id);
-    if (index >= 0) state.players[index] = data;
-    else state.players.push(data);
+    const existingId = $("#playerId").value;
+    const player = P.sanitizePlayer({
+      id: existingId || uid(), name: $("#playerName").value,
+      positions: $$("#positionChecks input:checked").map(i => i.value),
+      speed: $("#playerSpeed").value, technique: $("#playerTechnique").value,
+      present: $("#playerPresent").checked, goalkeeper: $("#playerGoalkeeper").checked,
+      unavailableFrom: existingId ? playerById(existingId)?.unavailableFrom : 7
+    });
+    if (!player.name) return showStatus("Le nom est obligatoire.", true);
+    if (player.present && !player.positions.length) return showStatus("Choisissez au moins une position.", true);
+    if (state.players.some(p => p.id !== existingId && P.normalizeText(p.name) === P.normalizeText(player.name))) return showStatus("Ce nom existe déjà dans l’effectif.", true);
+    const index = state.players.findIndex(p => p.id === existingId);
+    if (index >= 0) state.players[index] = player; else state.players.push(player);
+    clearPlanning();
     $("#playerDialog").close();
-    invalidatePlan("Joueuse enregistrée. Générez un nouvel alignement.");
     renderAll();
   }
 
-  function examplePlayers() {
-    return [
-      ["Alice", 1, ["G"], true], ["Béatrice", 2, ["DG", "MG"], false], ["Chloé", 3, ["DC", "DD"], false],
-      ["Daphné", 4, ["DD", "MD"], false], ["Emma", 5, ["MG", "MC"], false], ["Florence", 6, ["MC", "DC"], false],
-      ["Gabrielle", 7, ["MD", "DD"], false], ["Hélène", 8, ["DG", "DC"], false], ["Inès", 9, ["MG", "MD", "MC"], false],
-      ["Jade", 10, ["DC", "MC"], false], ["Karine", 11, ["MD", "MG"], false], ["Lina", 12, ["G", "DC"], true],
-    ].map(([name, number, positions, goalkeeper]) => ({ id: uid(), name, number, positions, goalkeeper, present: true }));
+  function removePlayer(id) {
+    const player = playerById(id);
+    if (!player || !confirm(`Retirer ${player.name} de l’effectif?`)) return;
+    state.players = state.players.filter(p => p.id !== id);
+    state.periodGoalkeepers = state.periodGoalkeepers.map(g => g === id ? null : g);
+    clearPlanning();
+    renderAll();
   }
 
-  function lockMap(blockIndex) {
-    if (!state.locks[blockIndex]) state.locks[blockIndex] = {};
-    return state.locks[blockIndex];
+  function loadExample() {
+    if (state.players.length && !confirm("Remplacer l’effectif actuel par l’exemple?")) return;
+    const rows = [
+      ["Ana", ["GK", "DG"], 4, 3.5, true], ["Béa", ["GK", "DD"], 3.5, 4, true],
+      ["Chloé", ["GK", "MC"], 3, 4, true], ["Dalia", ["DG", "MG"], 4, 3, false],
+      ["Emma", ["DD", "MD"], 4, 3.5, false], ["Fatou", ["MG", "MC"], 3.5, 4, false],
+      ["Gabrielle", ["MC", "MD"], 3, 4.5, false], ["Hana", ["AP", "MG"], 4.5, 3.5, false],
+      ["Inès", ["AP", "MD"], 4, 4, false], ["Jade", ["ALL"], 3.5, 3.5, false]
+    ];
+    state.players = rows.map((r, i) => P.sanitizePlayer({ id: `ex_${i + 1}`, name: r[0], positions: r[1], speed: r[2], technique: r[3], goalkeeper: r[4], present: true }));
+    state.periodGoalkeepers = ["ex_1", "ex_2", "ex_3"];
+    clearPlanning(); renderAll(); showStatus("Effectif d’exemple chargé.");
   }
 
-  function benchLockKey(playerId) {
-    return `${P.BENCH}:${playerId}`;
+  function getLock(blockNumber) {
+    if (!state.locks[blockNumber]) state.locks[blockNumber] = { goalkeeperId: null, assignments: {}, bench: [] };
+    return state.locks[blockNumber];
   }
 
-  function isBenchLocked(blockIndex, playerId) {
-    const locks = state.locks[blockIndex] || {};
-    return locks[P.BENCH] === playerId || locks[benchLockKey(playerId)] === playerId;
+  function removePlayerFromLock(blockNumber, id) {
+    const lock = getLock(blockNumber);
+    if (lock.goalkeeperId === id) lock.goalkeeperId = null;
+    Object.keys(lock.assignments).forEach(pos => { if (lock.assignments[pos] === id) delete lock.assignments[pos]; });
+    lock.bench = lock.bench.filter(playerId => playerId !== id);
   }
 
-  function removePlayerLocks(blockIndex, playerId) {
-    const locks = lockMap(blockIndex);
-    Object.keys(locks).forEach((key) => { if (locks[key] === playerId) delete locks[key]; });
+  function lockPlayer(blockNumber, role, id) {
+    removePlayerFromLock(blockNumber, id);
+    const lock = getLock(blockNumber);
+    if (role === "GK") lock.goalkeeperId = id;
+    else if (role === "Banc") lock.bench = [...new Set([...lock.bench, id])];
+    else lock.assignments[role] = id;
   }
 
-  function lockPosition(blockIndex, position, playerId) {
-    removePlayerLocks(blockIndex, playerId);
-    const locks = lockMap(blockIndex);
-    if (position === P.BENCH) locks[benchLockKey(playerId)] = playerId;
-    else locks[position] = playerId;
+  function isLocked(blockNumber, role, id) {
+    const lock = state.locks[blockNumber];
+    if (!lock) return false;
+    if (role === "GK") return lock.goalkeeperId === id;
+    if (role === "Banc") return lock.bench?.includes(id);
+    return lock.assignments?.[role] === id;
   }
 
-  function assignmentForBuilder(position) {
-    return (state.locks[0] || {})[position] || null;
+  function tokenFor(id, sourceKind, blockNumber, role, locked = false) {
+    const player = playerById(id);
+    if (!player) return document.createTextNode("");
+    const token = document.createElement("div");
+    token.className = `player-token${locked ? " locked" : ""}${selectedMove?.playerId === id && selectedMove?.blockNumber === blockNumber ? " selected" : ""}`;
+    token.dataset.playerId = id; token.dataset.sourceKind = sourceKind; token.dataset.block = String(blockNumber); token.dataset.role = role;
+    token.tabIndex = 0; token.setAttribute("role", "button");
+    token.setAttribute("aria-label", `${player.name}, rapidité ${player.speed}, technique ${player.technique}${locked ? ", verrouillée" : ""}`);
+    const name = document.createElement("span"); name.textContent = player.name;
+    const ratings = document.createElement("small"); ratings.textContent = `R${player.speed}/T${player.technique}`;
+    token.append(name, ratings); return token;
   }
 
-  function fieldElement(blockIndex, block, builder = false) {
-    const field = document.createElement("div");
-    field.className = `soccer-field${builder ? " builder-field" : ""}`;
-    field.dataset.blockIndex = String(blockIndex);
-    P.POSITIONS.forEach((position) => {
-      const spot = document.createElement("div");
-      spot.className = `field-spot drop-target ${position}`;
-      spot.dataset.position = position;
-      spot.dataset.blockIndex = String(blockIndex);
-      spot.dataset.dropKind = "position";
-      spot.tabIndex = 0;
-      const id = block && block[position];
-      if (id) {
-        const player = getPlayer(id);
-        const locked = Boolean((state.locks[blockIndex] || {})[position] === id) || state.playedBlocks.includes(blockIndex);
-        if (player) spot.append(playerToken(player, { sourceKind: builder ? "builder" : "plan", blockIndex, position, locked }));
+  function createPosition(role, id, blockNumber, sourceKind) {
+    const box = document.createElement("div");
+    box.className = `position pos-${role}${id ? "" : " vacant"} drop-target`;
+    box.dataset.dropKind = "position"; box.dataset.block = String(blockNumber); box.dataset.role = role; box.tabIndex = 0;
+    const label = document.createElement("strong"); label.textContent = role;
+    box.appendChild(label);
+    if (id) box.appendChild(tokenFor(id, sourceKind, blockNumber, role, isLocked(blockNumber, role, id) || state.playedBlocks.includes(blockNumber)));
+    else { const name = document.createElement("span"); name.textContent = "Poste vacant"; box.appendChild(name); }
+    return box;
+  }
+
+  function renderFirstBlockBuilder() {
+    const field = $("#firstBlockField"), pool = $("#firstBlockPool");
+    if (!field || !pool) return;
+    field.textContent = ""; pool.textContent = "";
+    const lock = getLock(1);
+    const assigned = new Set([lock.goalkeeperId, ...Object.values(lock.assignments || {})].filter(Boolean));
+    [...P.POSITIONS, "GK"].forEach(role => {
+      const id = role === "GK" ? lock.goalkeeperId : lock.assignments?.[role];
+      field.appendChild(createPosition(role, id, 1, "builder"));
+    });
+    presentPlayers().filter(player => player.unavailableFrom > 1 && !assigned.has(player.id)).forEach(player => {
+      pool.appendChild(tokenFor(player.id, "builder", 1, "Banc", lock.bench?.includes(player.id)));
+    });
+    if (!pool.children.length) pool.textContent = presentPlayers().length ? "Toutes les joueuses sont placées." : "Ajoutez d’abord des joueuses à l’effectif.";
+  }
+
+  function planInput({ startBlock = 1, preservedBlocks = [], fixedBlocks = [] } = {}) {
+    state.strict = $("#strictPositions").checked;
+    state.periodGoalkeepers = [1, 2, 3].map(i => $(`#keeper${i}`).value || null);
+    return { players: state.players, periodGoalkeepers: state.periodGoalkeepers, strict: state.strict, startBlock, preservedBlocks, fixedBlocks, locks: state.locks };
+  }
+
+  function rememberProposal(plan) {
+    if (state.proposalIndex < state.proposalHistory.length - 1) state.proposalHistory = state.proposalHistory.slice(0, state.proposalIndex + 1);
+    state.proposalHistory.push(clone(plan));
+    if (state.proposalHistory.length > 12) state.proposalHistory.shift();
+    state.proposalIndex = state.proposalHistory.length - 1;
+  }
+
+  function generate(startBlock = 1, preservedBlocks = [], fixedBlocks = []) {
+    try {
+      state.plan = P.generatePlan({ ...planInput({ startBlock, preservedBlocks, fixedBlocks }), seed: Date.now() });
+      state.proposalNumber = (state.proposalNumber || 0) + 1;
+      rememberProposal(state.plan);
+      renderAll(); switchTab("match");
+      const assessment = state.plan.assessment;
+      showStatus(assessment.satisfactory ? `Proposition ${state.proposalNumber} générée et équilibrée.` : `Proposition ${state.proposalNumber} générée. Certaines contraintes réduisent l’équilibre; consultez les avertissements.`, !assessment.satisfactory);
+      return true;
+    } catch (error) {
+      showStatus(`${error.message}\nConseil : vérifiez la couverture de chaque poste, les verrouillages ou désactivez « Positions strictes ».`, true);
+      return false;
+    }
+  }
+
+  function regenerateAlternative() {
+    if (!state.plan) return;
+    const startBlock = Number($("#regenerateFromBlock").value) || 1;
+    const fixedBlocks = [...new Set([...state.playedBlocks, ...Array.from({ length: startBlock - 1 }, (_, i) => i + 1)])];
+    try {
+      const candidate = P.generateAlternativePlan({ ...planInput({ startBlock, preservedBlocks: state.plan.blocks, fixedBlocks }), fixedBlocks }, state.plan, { maxAttempts: 300, seedBase: Date.now(), minDifferenceRatio: .24 });
+      if (!candidate) {
+        showStatus("Aucune proposition suffisamment différente et aussi équilibrée n’a été trouvée avec les disponibilités, positions et verrouillages actuels.", true);
+        return;
       }
-      field.append(spot);
+      state.plan = candidate; state.proposalNumber = (state.proposalNumber || 1) + 1; rememberProposal(candidate);
+      renderAll(); switchTab("match");
+      showStatus(`Proposition ${state.proposalNumber}: ${candidate.difference.changed} affectations modifiées sur ${candidate.difference.editable}, sans dégrader sensiblement l’équilibre.`);
+    } catch (error) { showStatus(`${error.message}\nImpossible de produire une autre proposition avec les contraintes actuelles.`, true); }
+  }
+
+  function refreshPlanMetrics() {
+    if (!state.plan) return;
+    const counts = Object.fromEntries(state.players.map(p => [p.id, 0]));
+    state.plan.blocks.forEach((block, index) => {
+      Object.values(block.assignments || {}).filter(Boolean).forEach(id => { if (id in counts) counts[id] += 1; });
+      block.balance = P.evaluateBlockBalance(block.assignments, block.goalkeeperId, state.players, block.availableIds || []);
+      block.repeatBench = index ? (block.bench || []).filter(id => state.plan.blocks[index - 1].bench?.includes(id)) : [];
     });
-    return field;
+    state.plan.fieldCounts = counts;
+    state.plan.assessment = P.assessPlan(state.plan, state.players);
   }
 
-  function renderBuilder() {
-    const block = P.emptyBlock();
-    P.POSITIONS.forEach((position) => { block[position] = assignmentForBuilder(position); });
-    const field = fieldElement(0, block, true);
-    const existing = $("#builderField");
-    existing.replaceWith(field);
-    field.id = "builderField";
-    const assigned = new Set(Object.values(block).filter(Boolean));
-    const pool = $("#builderPool");
-    pool.innerHTML = "";
-    presentPlayers().filter((player) => !assigned.has(player.id)).forEach((player) => {
-      const locked = isBenchLocked(0, player.id);
-      const token = playerToken(player, { sourceKind: "builder-pool", blockIndex: 0, position: P.BENCH, locked });
-      if (locked) token.title = "Verrouillée sur le banc";
-      pool.append(token);
-    });
-    if (!pool.children.length) pool.textContent = "Toutes les joueuses présentes sont placées.";
-  }
-
-  function blockBenchIds(block) {
-    const onField = new Set(Object.values(block || {}).filter(Boolean));
-    return presentPlayers().filter((player) => !onField.has(player.id)).map((player) => player.id);
-  }
-
-  function renderMatch() {
-    renderBuilder();
-    const hasPlan = Array.isArray(state.plan) && state.plan.length === 6;
-    $("#noPlan").classList.toggle("hidden", hasPlan);
-    $("#planControls").classList.toggle("hidden", !hasPlan);
-    const grid = $("#blocksGrid");
-    grid.innerHTML = "";
+  function renderPlan() {
+    const hasPlan = Boolean(state.plan?.blocks?.length);
+    $("#noPlan").hidden = hasPlan;
+    $("#planArea").hidden = !hasPlan;
     if (!hasPlan) return;
-
-    state.plan.forEach((block, blockIndex) => {
+    $("#proposalNumber").textContent = `Proposition ${state.proposalNumber || 1}`;
+    const blocks = $("#blocks"), jumps = $("#blockJump");
+    blocks.textContent = ""; jumps.textContent = "";
+    state.plan.blocks.forEach(block => {
+      const jump = document.createElement("button"); jump.textContent = `Bloc ${block.number}`;
+      jump.addEventListener("click", () => document.querySelector(`#block-${block.number}`).scrollIntoView({ behavior: "smooth" }));
+      jumps.appendChild(jump);
       const card = document.createElement("article");
-      card.className = `card block-card${state.playedBlocks.includes(blockIndex) ? " played" : ""}`;
-      const header = document.createElement("header");
-      const title = document.createElement("h3");
-      title.textContent = `Bloc ${blockIndex + 1}`;
-      const label = document.createElement("span");
-      label.className = "block-status";
-      label.textContent = state.playedBlocks.includes(blockIndex) ? "JOUÉ · CONSERVÉ" : Object.keys(state.locks[blockIndex] || {}).length ? "AJUSTÉ · VERROUILLÉ" : "PRÉVU";
-      header.append(title, label);
-      const field = fieldElement(blockIndex, block, false);
-      const bench = document.createElement("div");
-      bench.className = "bench drop-target";
-      bench.dataset.dropKind = "bench";
-      bench.dataset.blockIndex = String(blockIndex);
-      bench.tabIndex = 0;
-      blockBenchIds(block).forEach((id) => {
-        const player = getPlayer(id);
-        if (player) bench.append(playerToken(player, { sourceKind: "plan", blockIndex, position: P.BENCH, locked: isBenchLocked(blockIndex, id) || state.playedBlocks.includes(blockIndex) }));
-      });
-      const actions = document.createElement("div");
-      actions.className = "block-actions";
-      const reoptimize = document.createElement("button");
-      reoptimize.type = "button";
-      reoptimize.textContent = "Réoptimiser";
-      reoptimize.disabled = state.playedBlocks.includes(blockIndex);
-      reoptimize.addEventListener("click", () => openReoptimize(blockIndex));
-      const played = document.createElement("button");
-      played.type = "button";
-      played.textContent = state.playedBlocks.includes(blockIndex) ? "Rouvrir le bloc" : "Marquer joué";
-      played.addEventListener("click", () => togglePlayed(blockIndex));
-      const unlock = document.createElement("button");
-      unlock.type = "button";
-      unlock.textContent = "Déverrouiller";
-      unlock.disabled = state.playedBlocks.includes(blockIndex) || !Object.keys(state.locks[blockIndex] || {}).length;
-      unlock.addEventListener("click", () => {
-        delete state.locks[blockIndex];
-        saveState();
-        renderMatch();
-        announce(`Bloc ${blockIndex + 1} déverrouillé.`);
-      });
+      card.className = `block-card${state.playedBlocks.includes(block.number) ? " played" : ""}`; card.id = `block-${block.number}`;
+      const head = document.createElement("div"); head.className = "block-head";
+      const title = document.createElement("div"); title.innerHTML = `<p>Période ${block.period}</p><h3>Bloc ${block.number}</h3>`;
+      const stateLabel = document.createElement("span"); stateLabel.className = "block-state";
+      stateLabel.textContent = state.playedBlocks.includes(block.number) ? "JOUÉ · CONSERVÉ" : Object.keys(state.locks[block.number]?.assignments || {}).length || state.locks[block.number]?.goalkeeperId ? "AJUSTÉ · VERROUILLÉ" : `${block.availableIds.length} DISPO.`;
+      head.append(title, stateLabel);
+      const field = document.createElement("div"); field.className = "field interactive-field"; field.dataset.block = String(block.number);
+      [...P.POSITIONS, "GK"].forEach(role => field.appendChild(createPosition(role, role === "GK" ? block.goalkeeperId : block.assignments[role], block.number, "plan")));
+      const balance = document.createElement("div"); balance.className = "balance-row";
+      balance.innerHTML = `<span class="balance-pill">Rapidité ${block.balance?.avgSpeed ?? "—"}</span><span class="balance-pill">Technique ${block.balance?.avgTechnique ?? "—"}</span>`;
+      (block.balance?.warnings || []).forEach(text => { const pill = document.createElement("span"); pill.className = "balance-pill warning"; pill.textContent = text; balance.appendChild(pill); });
+      const bench = document.createElement("div"); bench.className = "bench drop-target"; bench.dataset.dropKind = "bench"; bench.dataset.block = String(block.number); bench.tabIndex = 0;
+      const h4 = document.createElement("h4"); h4.textContent = "Banc"; const benchList = document.createElement("div"); benchList.className = "bench-list";
+      if (!block.bench.length) benchList.textContent = "Aucune remplaçante";
+      block.bench.forEach(id => benchList.appendChild(tokenFor(id, "plan", block.number, "Banc", isLocked(block.number, "Banc", id) || state.playedBlocks.includes(block.number))));
+      bench.append(h4, benchList);
+      const actions = document.createElement("div"); actions.className = "block-actions no-print";
+      const reoptimize = document.createElement("button"); reoptimize.textContent = "Réoptimiser"; reoptimize.disabled = state.playedBlocks.includes(block.number); reoptimize.addEventListener("click", () => openReoptimize(block.number));
+      const played = document.createElement("button"); played.textContent = state.playedBlocks.includes(block.number) ? "Rouvrir le bloc" : "Marquer joué"; played.addEventListener("click", () => togglePlayed(block.number));
+      const unlock = document.createElement("button"); unlock.textContent = "Déverrouiller"; unlock.disabled = state.playedBlocks.includes(block.number) || !state.locks[block.number]; unlock.addEventListener("click", () => { delete state.locks[block.number]; renderAll(); showStatus(`Bloc ${block.number} déverrouillé.`); });
       actions.append(reoptimize, played, unlock);
-      card.append(header, field, bench, actions);
-      grid.append(card);
+      card.append(head, field, balance, bench, actions); blocks.appendChild(card);
     });
-    renderQuality();
+    renderWarningsAndQuality(); renderInjuryControls(); renderRegenerationControls();
   }
 
-  function renderQuality() {
-    const panel = $("#qualityPanel");
-    const evaluation = state.lastEvaluation || P.evaluatePlan(state.plan, presentPlayers(), { strict: state.strict, keeperChoices: state.keeperChoices });
-    state.lastEvaluation = evaluation;
-    const counts = Object.values(evaluation.counts || {});
-    const changeText = state.lastDistance ? ` · ${state.lastDistance.changed} affectations changées (${Math.round(state.lastDistance.ratio * 100)} %)` : "";
-    panel.className = `quality-panel ${evaluation.satisfactory ? "good" : "warning"}`;
-    panel.innerHTML = `<strong>${evaluation.satisfactory ? "Solution équilibrée" : "Solution à vérifier"}</strong><br>Écart de temps de jeu : ${evaluation.spread} bloc${evaluation.spread > 1 ? "s" : ""} · minimum ${Math.min(...counts)} / maximum ${Math.max(...counts)}${changeText}`;
-    if (!evaluation.satisfactory && Object.keys(state.locks[0] || {}).length) {
-      const actions = document.createElement("div");
-      actions.className = "quality-actions";
-      const keep = document.createElement("button");
-      keep.type = "button";
-      keep.textContent = "Conserver mon bloc 1";
-      keep.addEventListener("click", () => announce("Le bloc 1 demeure fixé. Le résultat actuel est conservé.", "warning"));
-      const allow = document.createElement("button");
-      allow.type = "button";
-      allow.className = "primary";
-      allow.textContent = "Autoriser la modification du bloc 1";
+  function renderWarningsAndQuality() {
+    const warningBox = $("#warnings"); warningBox.textContent = "";
+    const assessment = state.plan.assessment || P.assessPlan(state.plan, state.players);
+    const quality = document.createElement("div"); quality.className = `quality-card${assessment.satisfactory ? "" : " warning"}`;
+    quality.innerHTML = `<strong>${assessment.satisfactory ? "Équilibre satisfaisant" : "Équilibre à vérifier"}</strong><br>Écart aux cibles de temps au champ : ${assessment.fairnessDeviation} · alertes rapidité/technique : ${assessment.balanceWarnings}`;
+    if (!assessment.satisfactory && state.locks[1] && (state.locks[1].goalkeeperId || Object.keys(state.locks[1].assignments || {}).length || state.locks[1].bench?.length)) {
+      const actions = document.createElement("div"); actions.className = "quality-actions";
+      const keep = document.createElement("button"); keep.textContent = "Conserver mon bloc 1"; keep.addEventListener("click", () => showStatus("Le premier bloc reste fixé. La proposition actuelle est conservée."));
+      const allow = document.createElement("button"); allow.className = "primary"; allow.textContent = "Autoriser la modification du bloc 1";
       allow.addEventListener("click", () => {
-        if (!confirm("Autoriser l’application à modifier les placements manuels du bloc 1 pour chercher une meilleure solution ?")) return;
-        delete state.locks[0];
-        generate(false, true);
+        if (!confirm("Autoriser la modification des placements manuels du bloc 1 pour rechercher un meilleur équilibre?")) return;
+        delete state.locks[1]; generate(1, state.plan.blocks, state.playedBlocks);
       });
-      actions.append(keep, allow);
-      panel.append(actions);
+      actions.append(keep, allow); quality.appendChild(actions);
     }
+    warningBox.appendChild(quality);
+    const currentWarnings = [...(state.plan.warnings || [])];
+    state.plan.blocks.forEach(block => (block.balance?.warnings || []).forEach(text => currentWarnings.push(`Bloc ${block.number}: ${text}`)));
+    [...new Set(currentWarnings)].forEach(text => { const item = document.createElement("div"); item.className = "warning"; item.textContent = text; warningBox.appendChild(item); });
   }
 
-  function generate(alternative = false, allowFirstBlockChange = false) {
-    const players = presentPlayers();
-    if (players.length < 7) {
-      announce("Il faut au moins 7 joueuses présentes.", "error");
-      switchTab("effectif");
-      return;
-    }
-    const previousPlan = alternative ? state.plan : null;
-    const locks = cloneJson(state.locks || {});
-    if (allowFirstBlockChange) delete locks[0];
-    const result = P.generatePlan({
-      players,
-      strict: state.strict,
-      keeperChoices: state.keeperChoices,
-      locks,
-      fixedBlocks: state.playedBlocks,
-      basePlan: state.plan || [],
-      previousPlan,
-      attempts: alternative ? 1600 : 1000,
-      minDifferenceRatio: 0.25,
-      minChangedAssignments: 7,
-      seed: `${Date.now()}-${state.proposals.length}-${Math.random()}`,
-    });
-    if (!result.ok) {
-      announce(result.message, result.noAlternative ? "warning" : "error");
-      if (result.noAlternative && result.bestPlan) {
-        state.lastEvaluation = result.evaluation;
-        state.lastDistance = result.distance;
-      }
-      return;
-    }
-    state.plan = result.plan;
-    state.lastEvaluation = result.evaluation;
-    state.lastDistance = result.distance;
-    if (state.proposalIndex < state.proposals.length - 1) state.proposals = state.proposals.slice(0, state.proposalIndex + 1);
-    state.proposals.push({ plan: P.clonePlan(result.plan), evaluation: result.evaluation, distance: result.distance, createdAt: new Date().toISOString() });
-    state.proposalIndex = state.proposals.length - 1;
-    saveState();
-    renderAll();
-    switchTab("match");
-    announce(alternative && result.distance ? `Nouvelle proposition : ${result.distance.changed} affectations ont changé.` : result.message, result.evaluation.satisfactory ? "success" : "warning");
+  function fillBlockSelect(select, fallback = 1) {
+    const current = Number(select.value) || fallback; select.textContent = "";
+    for (let i = 1; i <= 6; i += 1) select.add(new Option(`Bloc ${i}`, String(i)));
+    select.value = String(Math.max(1, Math.min(6, current)));
   }
+  function renderRegenerationControls() { fillBlockSelect($("#regenerateFromBlock"), 1); }
 
-  function browseProposal(direction) {
-    const next = state.proposalIndex + direction;
-    if (next < 0 || next >= state.proposals.length) {
-      announce("Aucune autre proposition enregistrée.", "warning");
-      return;
-    }
-    state.proposalIndex = next;
-    const proposal = state.proposals[next];
-    state.plan = P.clonePlan(proposal.plan);
-    state.lastEvaluation = proposal.evaluation;
-    state.lastDistance = proposal.distance;
-    saveState();
-    renderMatch();
-    announce(`Proposition ${next + 1} sur ${state.proposals.length}.`);
-  }
-
-  function togglePlayed(blockIndex) {
-    if (state.playedBlocks.includes(blockIndex)) {
-      state.playedBlocks = state.playedBlocks.filter((value) => value !== blockIndex);
-      announce(`Bloc ${blockIndex + 1} rouvert.`);
-    } else {
-      state.playedBlocks = [...state.playedBlocks, blockIndex].sort((a, b) => a - b);
-      announce(`Bloc ${blockIndex + 1} conservé comme joué.`);
-    }
-    saveState();
-    renderAll();
-  }
-
-  function openReoptimize(blockIndex) {
-    if (state.playedBlocks.includes(blockIndex)) return;
-    const dialog = $("#reoptimizeDialog");
-    dialog.showModal();
-    dialog.addEventListener("close", () => {
-      if (["block", "following", "rest"].includes(dialog.returnValue)) runReoptimize(blockIndex, dialog.returnValue);
-    }, { once: true });
-  }
-
-  function runReoptimize(blockIndex, mode) {
-    const result = P.reoptimize({
-      players: presentPlayers(), strict: state.strict, keeperChoices: state.keeperChoices,
-      locks: state.locks, plan: state.plan, playedBlocks: state.playedBlocks,
-      currentBlock: blockIndex, mode, attempts: 1200, seed: `${Date.now()}-${mode}`,
-    });
-    if (!result.ok) {
-      announce(result.message, "error");
-      return;
-    }
-    state.plan = result.plan;
-    state.lastEvaluation = result.evaluation;
-    state.lastDistance = P.planDistance(result.plan, state.proposals[state.proposalIndex]?.plan || result.plan, { locks: state.locks, fixedBlocks: state.playedBlocks });
-    state.proposals.push({ plan: P.clonePlan(result.plan), evaluation: result.evaluation, distance: state.lastDistance, createdAt: new Date().toISOString() });
-    state.proposalIndex = state.proposals.length - 1;
-    saveState();
-    renderAll();
-    announce("Réoptimisation terminée. Les joueuses verrouillées et les blocs joués ont été conservés.", result.evaluation.satisfactory ? "success" : "warning");
-  }
-
-  function resolveMoveTarget(source, target) {
-    if (!source || !target) return;
-    const blockIndex = Number(target.blockIndex);
-    if (state.playedBlocks.includes(blockIndex)) {
-      announce("Ce bloc est marqué comme joué et ne peut pas être modifié.", "warning");
-      return;
-    }
-    if (source.sourceKind.startsWith("builder")) return moveInBuilder(source, target);
-    if (source.sourceKind === "plan") return moveInPlan(source, target);
-  }
-
-  function moveInBuilder(source, target) {
-    const playerId = source.playerId;
-    const locks = lockMap(0);
-    if (target.kind === "pool" || target.kind === "bench") {
-      removePlayerLocks(0, playerId);
-      lockPosition(0, P.BENCH, playerId);
-      saveState();
-      renderBuilder();
-      announce(`${getPlayer(playerId).name} est verrouillée sur le banc du bloc 1.`);
-      return;
-    }
-    const occupant = locks[target.position];
-    if (occupant && occupant !== playerId) {
-      chooseConflict(getPlayer(playerId).name, getPlayer(occupant).name).then((choice) => {
-        if (choice === "cancel") return;
-        const oldPosition = Object.keys(locks).find((key) => locks[key] === playerId && P.POSITIONS.includes(key));
-        removePlayerLocks(0, playerId);
-        removePlayerLocks(0, occupant);
-        locks[target.position] = playerId;
-        if (choice === "swap" && oldPosition) locks[oldPosition] = occupant;
-        else lockPosition(0, P.BENCH, occupant);
-        saveState();
-        renderBuilder();
-      });
-      return;
-    }
-    removePlayerLocks(0, playerId);
-    locks[target.position] = playerId;
-    saveState();
-    renderBuilder();
-    announce(`${getPlayer(playerId).name} est verrouillée à la position ${target.position}.`);
-  }
-
-  function moveInPlan(source, target) {
-    const blockIndex = Number(source.blockIndex);
-    if (Number(target.blockIndex) !== blockIndex) {
-      announce("Déplacez une joueuse à l’intérieur du même bloc.", "warning");
-      return;
-    }
-    const block = state.plan[blockIndex];
-    const playerId = source.playerId;
-    const sourcePosition = source.position;
-    if (target.kind === "bench" || target.kind === "pool") {
-      if (P.POSITIONS.includes(sourcePosition)) block[sourcePosition] = null;
-      lockPosition(blockIndex, P.BENCH, playerId);
-      state.lastEvaluation = P.evaluatePlan(state.plan, presentPlayers(), { strict: state.strict, keeperChoices: state.keeperChoices });
-      saveState();
-      renderAll();
-      announce("Joueuse envoyée au banc. Utilisez Réoptimiser pour compléter la position libre.", "warning");
-      return;
-    }
-    const occupant = block[target.position];
-    if (!occupant || occupant === playerId) {
-      if (P.POSITIONS.includes(sourcePosition)) block[sourcePosition] = null;
-      block[target.position] = playerId;
-      lockPosition(blockIndex, target.position, playerId);
-      state.lastEvaluation = P.evaluatePlan(state.plan, presentPlayers(), { strict: state.strict, keeperChoices: state.keeperChoices });
-      saveState();
-      renderAll();
-      return;
-    }
-    chooseConflict(getPlayer(playerId).name, getPlayer(occupant).name).then((choice) => {
-      if (choice === "cancel") return;
-      if (P.POSITIONS.includes(sourcePosition)) block[sourcePosition] = null;
-      removePlayerLocks(blockIndex, playerId);
-      removePlayerLocks(blockIndex, occupant);
-      block[target.position] = playerId;
-      lockPosition(blockIndex, target.position, playerId);
-      if (choice === "swap") {
-        if (P.POSITIONS.includes(sourcePosition)) {
-          block[sourcePosition] = occupant;
-          lockPosition(blockIndex, sourcePosition, occupant);
-        } else lockPosition(blockIndex, P.BENCH, occupant);
-      } else {
-        lockPosition(blockIndex, P.BENCH, occupant);
-      }
-      state.lastEvaluation = P.evaluatePlan(state.plan, presentPlayers(), { strict: state.strict, keeperChoices: state.keeperChoices });
-      saveState();
-      renderAll();
-      if (choice === "bench" && P.POSITIONS.includes(sourcePosition)) announce("La position libérée peut être complétée avec Réoptimiser.", "warning");
+  function renderInjuryControls() {
+    const select = $("#injuredPlayer"), previous = select.value; select.textContent = "";
+    state.players.filter(p => p.present && p.unavailableFrom > 1).forEach(p => select.add(new Option(p.name, p.id)));
+    if ([...select.options].some(o => o.value === previous)) select.value = previous;
+    fillBlockSelect($("#injuryBlock"), 1);
+    const list = $("#unavailableList"); list.textContent = "";
+    state.players.filter(p => p.present && p.unavailableFrom <= 6).forEach(p => {
+      const chip = document.createElement("span"); chip.className = "unavailable-chip"; chip.append(document.createTextNode(`${p.name} — dès B${p.unavailableFrom}`));
+      const restore = document.createElement("button"); restore.textContent = "Réintégrer"; restore.addEventListener("click", () => restorePlayer(p.id));
+      chip.appendChild(restore); list.appendChild(chip);
     });
   }
 
-  function chooseConflict(movingName, occupantName) {
-    const dialog = $("#conflictDialog");
-    $("#conflictText").textContent = `${movingName} est déplacée sur la position de ${occupantName}. Que voulez-vous faire ?`;
-    dialog.showModal();
-    return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue || "cancel"), { once: true }));
+  function applyInjury() {
+    if (!state.plan) return;
+    const id = $("#injuredPlayer").value, block = Number($("#injuryBlock").value), player = playerById(id);
+    if (!player) return showStatus("Sélectionnez une joueuse.", true);
+    const oldUnavailable = player.unavailableFrom, oldPlan = state.plan, oldLocks = clone(state.locks);
+    player.unavailableFrom = Math.min(oldUnavailable, block);
+    for (let b = block; b <= 6; b += 1) removePlayerFromLock(b, id);
+    const fixed = [...new Set([...state.playedBlocks.filter(n => n < block), ...Array.from({ length: block - 1 }, (_, i) => i + 1)])];
+    if (!generate(block, oldPlan.blocks, fixed)) { player.unavailableFrom = oldUnavailable; state.plan = oldPlan; state.locks = oldLocks; saveState(); }
   }
 
-  function sourceFromToken(token) {
-    return {
-      playerId: token.dataset.playerId,
-      sourceKind: token.dataset.sourceKind,
-      blockIndex: token.dataset.blockIndex == null ? 0 : Number(token.dataset.blockIndex),
-      position: token.dataset.position || P.BENCH,
-    };
+  function restorePlayer(id) {
+    const player = playerById(id); if (!player || !state.plan) return;
+    const startBlock = Number($("#injuryBlock").value) || 1, old = player.unavailableFrom, oldPlan = state.plan;
+    player.unavailableFrom = 7;
+    const fixed = [...new Set([...state.playedBlocks.filter(n => n < startBlock), ...Array.from({ length: startBlock - 1 }, (_, i) => i + 1)])];
+    if (!generate(startBlock, oldPlan.blocks, fixed)) { player.unavailableFrom = old; state.plan = oldPlan; saveState(); }
   }
 
+  function togglePlayed(blockNumber) {
+    if (state.playedBlocks.includes(blockNumber)) { state.playedBlocks = state.playedBlocks.filter(n => n !== blockNumber); showStatus(`Bloc ${blockNumber} rouvert.`); }
+    else { state.playedBlocks = [...state.playedBlocks, blockNumber].sort((a, b) => a - b); showStatus(`Bloc ${blockNumber} marqué joué; il sera conservé.`); }
+    renderAll();
+  }
+
+  function openReoptimize(blockNumber) { reoptimizeBlockNumber = blockNumber; $("#reoptimizeDialog").showModal(); }
+
+  function runReoptimization(mode) {
+    $("#reoptimizeDialog").close();
+    if (!state.plan || !reoptimizeBlockNumber) return;
+    const current = reoptimizeBlockNumber;
+    let fixed;
+    if (mode === "block") fixed = [1,2,3,4,5,6].filter(n => n !== current);
+    else if (mode === "following") fixed = [1,2,3,4,5,6].filter(n => n <= current);
+    else fixed = [1,2,3,4,5,6].filter(n => n < current);
+    fixed = [...new Set([...fixed, ...state.playedBlocks])];
+    const oldPlan = state.plan;
+    try {
+      const candidate = P.generatePlan({ ...planInput({ startBlock: 1, preservedBlocks: oldPlan.blocks, fixedBlocks: fixed }), seed: Date.now() });
+      state.plan = candidate; state.proposalNumber += 1; rememberProposal(candidate); renderAll();
+      showStatus("Réoptimisation terminée. Les joueuses verrouillées et les blocs joués ont été conservés.");
+    } catch (error) { state.plan = oldPlan; showStatus(error.message, true); }
+  }
+
+  function rolePlayer(block, role) { return role === "GK" ? block.goalkeeperId : role === "Banc" ? null : block.assignments[role]; }
+  function removeFromBlock(block, id) {
+    if (block.goalkeeperId === id) block.goalkeeperId = null;
+    P.POSITIONS.forEach(pos => { if (block.assignments[pos] === id) block.assignments[pos] = null; });
+    block.bench = block.bench.filter(playerId => playerId !== id);
+  }
+  function assignInBlock(block, role, id) {
+    removeFromBlock(block, id);
+    if (role === "GK") block.goalkeeperId = id;
+    else if (role === "Banc") block.bench = [...new Set([...block.bench, id])];
+    else block.assignments[role] = id;
+  }
+
+  function allowedAtRole(id, role) {
+    const player = playerById(id);
+    return role === "Banc" || !state.strict || P.canPlay(player, role, true);
+  }
+
+  function askOccupied(movingId, occupantId) {
+    $("#occupiedText").textContent = `${nameOf(movingId)} est déplacée sur la position de ${nameOf(occupantId)}. Que voulez-vous faire?`;
+    $("#occupiedDialog").showModal();
+    return new Promise(resolve => {
+      const finish = choice => { $("#occupiedDialog").close(); resolve(choice); };
+      $("#occupiedSwap").onclick = () => finish("swap");
+      $("#occupiedBench").onclick = () => finish("bench");
+      $("#occupiedCancel").onclick = () => finish("cancel");
+    });
+  }
+
+  async function moveBuilder(source, target) {
+    const id = source.playerId, lock = getLock(1);
+    if (target.kind === "pool" || target.role === "Banc") { removePlayerFromLock(1, id); renderAll(); return; }
+    if (!allowedAtRole(id, target.role)) return showStatus(`${nameOf(id)} n’est pas autorisée au poste ${target.role} en mode strict.`, true);
+    const occupant = target.role === "GK" ? lock.goalkeeperId : lock.assignments[target.role];
+    if (occupant && occupant !== id) {
+      const choice = await askOccupied(id, occupant); if (choice === "cancel") return;
+      const oldRole = source.role;
+      removePlayerFromLock(1, id); removePlayerFromLock(1, occupant); lockPlayer(1, target.role, id);
+      if (choice === "swap" && oldRole && oldRole !== "Banc") {
+        if (!allowedAtRole(occupant, oldRole)) {
+          lockPlayer(1, target.role, occupant);
+          lockPlayer(1, oldRole, id);
+          return showStatus(`${nameOf(occupant)} ne peut pas être échangée vers le poste ${oldRole} en mode strict.`, true);
+        }
+        lockPlayer(1, oldRole, occupant);
+      } else if (choice === "bench") lockPlayer(1, "Banc", occupant);
+    } else lockPlayer(1, target.role, id);
+    renderAll();
+  }
+
+  async function movePlan(source, target) {
+    const blockNumber = source.blockNumber;
+    if (target.blockNumber !== blockNumber) return showStatus("Déplacez la joueuse à l’intérieur du même bloc.", true);
+    if (state.playedBlocks.includes(blockNumber)) return showStatus("Ce bloc est marqué joué et ne peut pas être modifié.", true);
+    const block = state.plan.blocks[blockNumber - 1], id = source.playerId;
+    if (target.kind === "bench" || target.role === "Banc") {
+      assignInBlock(block, "Banc", id); lockPlayer(blockNumber, "Banc", id); refreshPlanMetrics(); renderAll();
+      return showStatus("Joueuse placée sur le banc. Utilisez Réoptimiser pour remplir le poste libéré.");
+    }
+    if (!allowedAtRole(id, target.role)) return showStatus(`${nameOf(id)} n’est pas autorisée au poste ${target.role} en mode strict.`, true);
+    const occupant = rolePlayer(block, target.role);
+    if (occupant && occupant !== id) {
+      const choice = await askOccupied(id, occupant); if (choice === "cancel") return;
+      const oldRole = source.role;
+      removeFromBlock(block, id); removeFromBlock(block, occupant); removePlayerFromLock(blockNumber, id); removePlayerFromLock(blockNumber, occupant);
+      assignInBlock(block, target.role, id); lockPlayer(blockNumber, target.role, id);
+      if (choice === "swap" && oldRole !== "Banc") {
+        if (!allowedAtRole(occupant, oldRole)) {
+          assignInBlock(block, target.role, occupant); lockPlayer(blockNumber, target.role, occupant);
+          assignInBlock(block, oldRole, id); lockPlayer(blockNumber, oldRole, id);
+          refreshPlanMetrics(); renderAll();
+          return showStatus(`${nameOf(occupant)} ne peut pas être échangée vers le poste ${oldRole} en mode strict.`, true);
+        }
+        assignInBlock(block, oldRole, occupant); lockPlayer(blockNumber, oldRole, occupant);
+      } else { assignInBlock(block, "Banc", occupant); lockPlayer(blockNumber, "Banc", occupant); }
+    } else { removeFromBlock(block, id); assignInBlock(block, target.role, id); lockPlayer(blockNumber, target.role, id); }
+    refreshPlanMetrics(); renderAll();
+  }
+
+  function sourceFromToken(token) { return { playerId: token.dataset.playerId, sourceKind: token.dataset.sourceKind, blockNumber: Number(token.dataset.block), role: token.dataset.role }; }
   function targetFromElement(element) {
-    const target = element && element.closest("[data-drop-kind]");
+    const target = element?.closest?.("[data-drop-kind]");
     if (!target) return null;
-    return {
-      kind: target.dataset.dropKind,
-      blockIndex: target.dataset.blockIndex == null ? 0 : Number(target.dataset.blockIndex),
-      position: target.dataset.position || P.BENCH,
-    };
+    return { kind: target.dataset.dropKind, blockNumber: Number(target.dataset.block), role: target.dataset.role || "Banc" };
   }
+  function resolveMove(source, target) { if (!source || !target) return; return source.sourceKind === "builder" ? moveBuilder(source, target) : movePlan(source, target); }
 
-  function onPointerDown(event) {
+  function pointerDown(event) {
     const token = event.target.closest(".player-token");
     if (!token || event.button > 0) return;
     const source = sourceFromToken(token);
-    if (state.playedBlocks.includes(source.blockIndex) && source.sourceKind === "plan") return;
-    drag = { source, token, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, moved: false };
+    if (source.sourceKind === "plan" && state.playedBlocks.includes(source.blockNumber)) return;
+    drag = { source, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
     token.setPointerCapture?.(event.pointerId);
   }
-
-  function onPointerMove(event) {
+  function pointerMove(event) {
     if (!drag || drag.pointerId !== event.pointerId) return;
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 7) {
-      drag.moved = true;
-      const ghost = $("#dragGhost");
-      ghost.textContent = getPlayer(drag.source.playerId)?.name || "Joueuse";
-      ghost.classList.add("active");
-    }
+    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 7) drag.moved = true;
     if (!drag.moved) return;
     event.preventDefault();
-    const ghost = $("#dragGhost");
-    ghost.style.left = `${event.clientX}px`;
-    ghost.style.top = `${event.clientY}px`;
-    $$(".drop-active").forEach((el) => el.classList.remove("drop-active"));
-    const beneath = document.elementFromPoint(event.clientX, event.clientY);
-    beneath?.closest("[data-drop-kind]")?.classList.add("drop-active");
+    const ghost = $("#dragGhost"); ghost.textContent = nameOf(drag.source.playerId); ghost.classList.add("active"); ghost.style.left = `${event.clientX}px`; ghost.style.top = `${event.clientY}px`;
+    $$(".drop-active").forEach(el => el.classList.remove("drop-active"));
+    document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-drop-kind]")?.classList.add("drop-active");
   }
-
-  function onPointerUp(event) {
+  function pointerUp(event) {
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const current = drag;
-    drag = null;
-    $("#dragGhost").classList.remove("active");
-    $$(".drop-active").forEach((el) => el.classList.remove("drop-active"));
-    if (current.moved) {
-      const beneath = document.elementFromPoint(event.clientX, event.clientY);
-      const target = targetFromElement(beneath);
-      if (target) resolveMoveTarget(current.source, target);
-      return;
-    }
-    if (selectedMove && selectedMove.playerId === current.source.playerId && selectedMove.blockIndex === current.source.blockIndex) selectedMove = null;
-    else selectedMove = current.source;
-    renderMatch();
+    const current = drag; drag = null; $("#dragGhost").classList.remove("active"); $$(".drop-active").forEach(el => el.classList.remove("drop-active"));
+    if (current.moved) { const target = targetFromElement(document.elementFromPoint(event.clientX, event.clientY)); if (target) resolveMove(current.source, target); return; }
+    selectedMove = selectedMove?.playerId === current.source.playerId && selectedMove?.blockNumber === current.source.blockNumber ? null : current.source;
+    renderFirstBlockBuilder(); renderPlan();
   }
-
-  function onDropTargetClick(event) {
+  function targetClick(event) {
     if (!selectedMove || event.target.closest(".player-token")) return;
-    const target = targetFromElement(event.target);
-    if (!target) return;
-    const source = selectedMove;
-    selectedMove = null;
-    resolveMoveTarget(source, target);
+    const target = targetFromElement(event.target); if (!target) return;
+    const source = selectedMove; selectedMove = null; resolveMove(source, target);
   }
 
   function renderSummary() {
-    const empty = $("#summaryEmpty");
-    const content = $("#summaryContent");
-    const hasPlan = Array.isArray(state.plan) && state.plan.length === 6;
-    empty.classList.toggle("hidden", hasPlan);
-    content.innerHTML = "";
+    const hasPlan = Boolean(state.plan?.blocks?.length);
+    $("#summaryEmpty").hidden = hasPlan; $("#summaryArea").hidden = !hasPlan;
     if (!hasPlan) return;
-    const planToCount = state.playedBlocks.length ? state.plan.filter((_, index) => state.playedBlocks.includes(index)) : state.plan;
-    const counts = P.playingCounts(planToCount, presentPlayers());
-    const values = Object.values(counts);
-    const metrics = document.createElement("div");
-    metrics.className = "summary-cards";
-    metrics.innerHTML = `<div class="metric"><strong>${state.playedBlocks.length}</strong>blocs joués</div><div class="metric"><strong>${Math.min(...values)}–${Math.max(...values)}</strong>blocs par joueuse</div><div class="metric"><strong>${Math.max(...values) - Math.min(...values)}</strong>écart maximal</div>`;
-    const table = document.createElement("table");
-    table.className = "summary-table";
-    table.innerHTML = "<thead><tr><th>Joueuse</th><th>Blocs</th><th>Banc</th><th>Positions</th></tr></thead>";
-    const tbody = document.createElement("tbody");
-    presentPlayers().forEach((player) => {
-      const positions = {};
-      planToCount.forEach((block) => P.POSITIONS.forEach((position) => {
-        if (block[position] === player.id) positions[position] = (positions[position] || 0) + 1;
-      }));
-      const row = document.createElement("tr");
-      row.innerHTML = `<td></td><td>${counts[player.id] || 0}</td><td>${planToCount.length - (counts[player.id] || 0)}</td><td>${Object.entries(positions).map(([position, count]) => `${position}×${count}`).join(", ") || "—"}</td>`;
-      row.firstElementChild.textContent = player.name;
-      tbody.append(row);
+    const table = $("#summaryTable"); table.textContent = "";
+    const thead = document.createElement("thead"), hr = document.createElement("tr");
+    ["Joueuse", "Rap.", "Tech.", "Champ", "Cible", "Écart", "B1", "B2", "B3", "B4", "B5", "B6"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+    thead.appendChild(hr); const tbody = document.createElement("tbody");
+    state.players.filter(p => p.present).forEach(player => {
+      const tr = document.createElement("tr"), values = [player.name, player.speed, player.technique, state.plan.fieldCounts[player.id] || 0, state.plan.fieldTargets[player.id] || 0, (state.plan.fieldCounts[player.id] || 0) - (state.plan.fieldTargets[player.id] || 0), ...state.plan.blocks.map(b => P.roleFor(b, player.id))];
+      values.forEach(value => { const td = document.createElement("td"); td.textContent = value; tr.appendChild(td); }); tbody.appendChild(tr);
     });
-    table.append(tbody);
-    content.append(metrics, table);
+    table.append(thead, tbody);
+    const changes = $("#changesList"); changes.textContent = ""; const byId = Object.fromEntries(state.players.map(p => [p.id, p]));
+    for (let i = 0; i < state.plan.blocks.length - 1; i += 1) {
+      const rows = P.changesBetween(state.plan.blocks[i], state.plan.blocks[i + 1], byId), card = document.createElement("article"); card.className = "change-card";
+      const title = document.createElement("h4"); title.textContent = `Bloc ${i + 1} → Bloc ${i + 2}`; const ul = document.createElement("ul");
+      if (!rows.length) { const li = document.createElement("li"); li.textContent = "Aucun changement"; ul.appendChild(li); }
+      rows.forEach(row => { const li = document.createElement("li"); li.textContent = `${row.name}: ${row.from || "hors feuille"} → ${row.to || "hors feuille"}`; ul.appendChild(li); });
+      card.append(title, ul); changes.appendChild(card);
+    }
   }
 
-  function exportCsv() {
-    const lines = ["nom,numero,presente,gardienne,positions", ...state.players.map((player) => [player.name, player.number, player.present ? "oui" : "non", player.goalkeeper ? "oui" : "non", player.positions.join("|")].map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(","))];
-    downloadBlob(lines.join("\r\n"), "effectif_soccer7.csv", "text/csv;charset=utf-8");
+  function parseCsv(text) { return P.parseCsv(text); }
+  function truthy(value, defaultValue = false) { const s = P.normalizeText(value); if (!s) return defaultValue; return ["oui", "o", "yes", "y", "true", "vrai", "1", "x"].includes(s); }
+  async function importCsv(file) {
+    try {
+      const text = typeof file.text === "function" ? await file.text() : await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error("Impossible de lire ce fichier sur l’iPhone.")); reader.readAsText(file); });
+      const rows = parseCsv(text); if (rows.length < 2) throw new Error("Le CSV ne contient aucune joueuse.");
+      const headers = rows[0].map(h => P.normalizeText(String(h).replace(/^\uFEFF/, "")).replace(/\s+/g, "_"));
+      const find = (...names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+      const columns = { name: find("nom", "name"), positions: find("positions", "positions_preferees", "position"), speed: find("rapidite", "speed"), technique: find("technique"), present: find("presente", "present"), goalkeeper: find("gardienne", "goalkeeper", "gk") };
+      if (columns.name < 0 || columns.positions < 0) throw new Error("Colonnes obligatoires manquantes : Nom et Positions.");
+      const players = rows.slice(1).map((r, i) => P.sanitizePlayer({ id: uid() + i, name: r[columns.name], positions: r[columns.positions], speed: columns.speed >= 0 ? r[columns.speed] : 3, technique: columns.technique >= 0 ? r[columns.technique] : 3, present: columns.present >= 0 ? truthy(r[columns.present], true) : true, goalkeeper: columns.goalkeeper >= 0 ? truthy(r[columns.goalkeeper]) : false })).filter(p => p.name);
+      const errors = P.validateRoster(players); if (errors.length) throw new Error(errors.join("\n"));
+      if (state.players.length && !confirm("Remplacer l’effectif actuel par le CSV?")) return;
+      state.players = players; state.periodGoalkeepers = [null, null, null]; clearPlanning(); renderAll(); showStatus(`${players.length} joueuse(s) importée(s).`);
+    } catch (error) { showStatus(error.message, true); }
   }
-
-  function parseCsv(text) {
-    const rows = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((line) => line.trim()).map((line) => {
-      const values = []; let value = ""; let quoted = false;
-      for (let i = 0; i < line.length; i += 1) {
-        const char = line[i];
-        if (char === '"' && quoted && line[i + 1] === '"') { value += '"'; i += 1; }
-        else if (char === '"') quoted = !quoted;
-        else if ((char === "," || char === ";") && !quoted) { values.push(value.trim()); value = ""; }
-        else value += char;
-      }
-      values.push(value.trim()); return values;
-    });
-    if (rows.length < 2) throw new Error("Le fichier CSV est vide.");
-    const headers = rows[0].map((value) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
-    const col = (names) => names.map((name) => headers.indexOf(name)).find((index) => index >= 0);
-    const nameCol = col(["nom", "name"]); const numberCol = col(["numero", "number", "no"]); const presentCol = col(["presente", "present"]); const keeperCol = col(["gardienne", "goalkeeper"]); const positionsCol = col(["positions", "position"]);
-    if (nameCol == null || nameCol < 0) throw new Error("La colonne nom est absente.");
-    return rows.slice(1).map((row) => ({ id: uid(), name: row[nameCol] || "Sans nom", number: numberCol >= 0 ? row[numberCol] : "", present: presentCol < 0 || !/^(non|false|0)$/i.test(row[presentCol]), goalkeeper: keeperCol >= 0 && /^(oui|true|1)$/i.test(row[keeperCol]), positions: positionsCol >= 0 ? row[positionsCol].split(/[|/ ]+/).map((p) => p.toUpperCase()).filter((p) => P.POSITIONS.includes(p)) : [] })).filter((player) => player.positions.length);
+  function csvEscape(value) { return P.csvEscape(value); }
+  function downloadFallback(filename, content, type) { const blob = new Blob([content], { type }), url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  async function shareOrDownload(filename, content, type) {
+    try { const file = new File([content], filename, { type, lastModified: Date.now() }); if (navigator.share && navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: filename }); showStatus(`${filename} prêt dans la feuille de partage de l’iPhone.`); return; } }
+    catch (error) { if (error?.name === "AbortError") return; }
+    downloadFallback(filename, content, type); showStatus(`${filename} a été téléchargé. Ouvrez Téléchargements ou l’app Fichiers.`);
   }
-
-  function downloadBlob(content, name, type = "application/json") {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([content], { type }));
-    link.download = name;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  async function exportCsv() { const lines = [["Nom", "Positions", "Rapidite", "Technique", "Presente", "Gardienne"]]; state.players.forEach(p => lines.push([p.name, p.positions.join(";"), p.speed, p.technique, p.present ? "Oui" : "Non", p.goalkeeper ? "Oui" : "Non"])); await shareOrDownload("effectif_soccer7.csv", "\ufeff" + lines.map(r => r.map(csvEscape).join(",")).join("\r\n"), "text/csv;charset=utf-8"); }
+  async function exportLineupCsv() {
+    if (!state.plan) return showStatus("Générez d’abord un alignement.", true);
+    const lines = [["Nom", "Rapidite", "Technique", "Champ", "Cible", "Ecart", "Bloc 1", "Bloc 2", "Bloc 3", "Bloc 4", "Bloc 5", "Bloc 6"]];
+    state.players.filter(p => p.present).forEach(player => { const field = state.plan.fieldCounts[player.id] || 0, target = state.plan.fieldTargets[player.id] || 0; lines.push([player.name, player.speed, player.technique, field, target, field - target, ...state.plan.blocks.map(block => P.roleFor(block, player.id))]); });
+    await shareOrDownload(`alignement_soccer7_${new Date().toISOString().slice(0, 10)}.csv`, "\ufeff" + lines.map(r => r.map(csvEscape).join(",")).join("\r\n"), "text/csv;charset=utf-8");
   }
-
-  function renderAll() {
-    $("#strictPositions").checked = state.strict;
-    renderRoster();
-    renderMatch();
-    renderSummary();
-  }
-
-  function initPositionChoices() {
-    const container = $("#positionChoices");
-    P.POSITIONS.forEach((position) => {
-      const label = document.createElement("label");
-      label.className = "position-choice";
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.value = position;
-      label.append(input, document.createTextNode(`${position} · ${positionNames[position]}`));
-      container.append(label);
-    });
-  }
+  async function exportJson() { await shareOrDownload(`sauvegarde_soccer7_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state, null, 2), "application/json"); }
 
   function bindEvents() {
-    $$(".tab").forEach((tab) => tab.addEventListener("click", () => switchTab(tab.dataset.tab)));
-    $$('[data-go-tab]').forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.goTab)));
+    $$(".tab").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+    $$(".go-roster").forEach(b => b.addEventListener("click", () => switchTab("effectif")));
     $("#addPlayer").addEventListener("click", () => openPlayerDialog());
-    $("#playerForm").addEventListener("submit", savePlayerFromForm);
-    $$('[data-close-dialog]').forEach((button) => button.addEventListener("click", () => $(`#${button.dataset.closeDialog}`).close()));
-    $("#loadExample").addEventListener("click", () => {
-      if (state.players.length && !confirm("Remplacer l’effectif actuel par l’exemple ?")) return;
-      state.players = examplePlayers();
-      state.keeperChoices = [state.players[0].id, state.players[11].id, state.players[0].id];
-      invalidatePlan("Effectif d’exemple chargé.");
-      renderAll();
-    });
-    $("#clearRoster").addEventListener("click", () => {
-      if (!state.players.length || !confirm("Effacer l’effectif et tous les alignements ?")) return;
-      state = initialState(); saveState(); renderAll(); announce("Effectif effacé.");
-    });
-    $("#strictPositions").addEventListener("change", (event) => { state.strict = event.target.checked; invalidatePlan("Réglage modifié. Générez un nouvel alignement."); renderAll(); });
-    [1, 2, 3].forEach((period) => $(`#keeper${period}`).addEventListener("change", (event) => { state.keeperChoices[period - 1] = event.target.value || null; invalidatePlan("Gardienne modifiée. Générez un nouvel alignement."); renderAll(); }));
-    $("#generateAll").addEventListener("click", () => generate(false));
-    $("#prepareBlockOne").addEventListener("click", () => switchTab("match"));
-    $("#calculateRemaining").addEventListener("click", () => generate(false));
-    $("#completeBlockOne").addEventListener("click", () => generate(false));
-    $("#resetBlockOne").addEventListener("click", () => { delete state.locks[0]; saveState(); renderBuilder(); announce("Préparation du bloc 1 réinitialisée."); });
-    $("#newProposal").addEventListener("click", () => generate(true));
-    $("#previousProposal").addEventListener("click", () => browseProposal(-1));
-    $("#nextProposal").addEventListener("click", () => browseProposal(1));
-    $("#unlockFuture").addEventListener("click", () => {
-      Object.keys(state.locks).forEach((key) => { if (!state.playedBlocks.includes(Number(key))) delete state.locks[key]; });
-      saveState(); renderMatch(); announce("Les blocs futurs sont déverrouillés.");
-    });
+    $("#playerForm").addEventListener("submit", savePlayerFromDialog);
+    $("#closePlayer").addEventListener("click", () => $("#playerDialog").close());
+    $("#cancelPlayer").addEventListener("click", () => $("#playerDialog").close());
+    $("#loadExample").addEventListener("click", loadExample);
+    $("#clearRoster").addEventListener("click", () => { if (!state.players.length || confirm("Effacer tout l’effectif et l’alignement?")) { Object.assign(state, defaultState()); renderAll(); } });
+    $("#strictPositions").addEventListener("change", e => { state.strict = e.target.checked; clearPlanning(); renderAll(); });
+    [1,2,3].forEach(i => $(`#keeper${i}`).addEventListener("change", e => { state.periodGoalkeepers[i - 1] = e.target.value || null; clearPlanning({ keepFirstBlock: true }); renderAll(); }));
+    $("#generatePlan").addEventListener("click", () => generate());
+    $("#prepareFirstBlock").addEventListener("click", () => switchTab("match"));
+    $("#calculateFromFirstBlock").addEventListener("click", () => generate());
+    $("#resetFirstBlock").addEventListener("click", () => { delete state.locks[1]; renderAll(); showStatus("Préparation manuelle du bloc 1 réinitialisée."); });
+    $("#regeneratePlan").addEventListener("click", regenerateAlternative);
+    $("#applyInjury").addEventListener("click", applyInjury);
     $("#printPlan").addEventListener("click", () => window.print());
-    $("#saveSnapshot").addEventListener("click", () => downloadBlob(JSON.stringify({ exportedAt: new Date().toISOString(), players: state.players, plan: state.plan, playedBlocks: state.playedBlocks }, null, 2), "alignements_soccer7.json"));
-    $("#exportCsv").addEventListener("click", exportCsv);
-    $("#csvInput").addEventListener("change", async (event) => {
-      const file = event.target.files[0]; if (!file) return;
-      try { state.players = parseCsv(await file.text()); invalidatePlan(`${state.players.length} joueuses importées.`); renderAll(); }
-      catch (error) { announce(error.message, "error"); }
-      event.target.value = "";
-    });
-    $("#installHelp").addEventListener("click", async () => {
-      if (deferredInstallPrompt) { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null; }
-      else $("#installDialog").showModal();
-    });
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("pointermove", onPointerMove, { passive: false });
-    document.addEventListener("pointerup", onPointerUp);
-    document.addEventListener("pointercancel", () => { drag = null; $("#dragGhost").classList.remove("active"); });
-    document.addEventListener("click", onDropTargetClick);
-    document.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
+    $("#exportCsv").addEventListener("click", exportCsv); $("#exportLineupCsv").addEventListener("click", exportLineupCsv); $("#exportJson").addEventListener("click", exportJson);
+    $("#csvInput").addEventListener("change", e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ""; });
+    $("#installHelp").addEventListener("click", () => $("#installDialog").showModal()); $("#closeInstall").addEventListener("click", () => $("#installDialog").close());
+    $("#reoptimizeBlock").addEventListener("click", () => runReoptimization("block"));
+    $("#reoptimizeFollowing").addEventListener("click", () => runReoptimization("following"));
+    $("#reoptimizeRest").addEventListener("click", () => runReoptimization("rest"));
+    $("#reoptimizeCancel").addEventListener("click", () => $("#reoptimizeDialog").close());
+    document.addEventListener("pointerdown", pointerDown); document.addEventListener("pointermove", pointerMove, { passive: false }); document.addEventListener("pointerup", pointerUp); document.addEventListener("pointercancel", () => { drag = null; $("#dragGhost").classList.remove("active"); });
+    document.addEventListener("click", targetClick);
+    document.addEventListener("keydown", event => {
+      if (!["Enter", " "].includes(event.key)) return;
       const token = event.target.closest(".player-token");
-      if (token) { event.preventDefault(); selectedMove = sourceFromToken(token); renderMatch(); }
-      else if (event.target.matches("[data-drop-kind]") && selectedMove) { event.preventDefault(); const source = selectedMove; selectedMove = null; resolveMoveTarget(source, targetFromElement(event.target)); }
+      if (token) { event.preventDefault(); selectedMove = sourceFromToken(token); renderFirstBlockBuilder(); renderPlan(); return; }
+      if (selectedMove && event.target.matches("[data-drop-kind]")) { event.preventDefault(); const source = selectedMove; selectedMove = null; resolveMove(source, targetFromElement(event.target)); }
     });
-    window.addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); deferredInstallPrompt = event; });
   }
 
-  function registerServiceWorker() {
-    if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
-  }
-
-  initPositionChoices();
-  bindEvents();
-  renderAll();
-  switchTab(state.activeTab || "effectif");
-  registerServiceWorker();
+  function registerServiceWorker() { if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {}); }
+  bindEvents(); renderAll(); registerServiceWorker();
 })();
