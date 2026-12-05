@@ -3,61 +3,62 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0d5f48">
+  <meta name="theme-color" content="#075c45">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Soccer 7">
-  <meta name="description" content="Générateur hors ligne d’alignements de soccer à 7 avec réajustement en cas de blessure.">
+  <meta name="description" content="Générateur hors ligne d’alignements de soccer à 7 avec préparation tactile et réoptimisation.">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="styles.css">
   <title>Alignements Soccer 7</title>
 </head>
 <body>
   <header class="app-header">
     <div>
-      <p class="eyebrow">Application hors ligne</p>
+      <p class="eyebrow">Application hors ligne · version 2.0</p>
       <h1>Alignements Soccer 7</h1>
     </div>
-    <button id="installHelp" class="icon-btn" aria-label="Instructions d’installation">Installer</button>
+    <button id="installHelp" class="header-button" type="button">Installer</button>
   </header>
 
   <main>
     <div id="status" class="status" role="status" aria-live="polite"></div>
 
     <nav class="tabs" aria-label="Sections">
-      <button class="tab active" data-tab="effectif">1. Effectif</button>
-      <button class="tab" data-tab="match">2. Match</button>
-      <button class="tab" data-tab="bilan">3. Bilan</button>
+      <button class="tab active" data-tab="effectif" type="button">1. Effectif</button>
+      <button class="tab" data-tab="match" type="button">2. Match</button>
+      <button class="tab" data-tab="bilan" type="button">3. Bilan</button>
     </nav>
 
-    <section id="effectif" class="panel active" aria-labelledby="effectif-title">
+    <section id="tab-effectif" class="tab-panel active" aria-labelledby="Effectif">
       <div class="section-heading">
-        <div>
-          <p class="step">Préparation</p>
-          <h2 id="effectif-title">Joueuses et préférences</h2>
-        </div>
-        <span id="rosterCount" class="count-pill">0 présente</span>
+        <div><p class="eyebrow green">Préparation</p><h2>Joueuses et préférences</h2></div>
+        <span id="presentCount" class="badge">0 présente</span>
       </div>
 
-      <div class="toolbar">
-        <button id="addPlayer" class="primary">Ajouter une joueuse</button>
-        <button id="loadExample">Charger un exemple</button>
-        <label class="file-button">Importer CSV de l’iPhone<input id="csvInput" type="file" accept=".csv,text/csv,text/comma-separated-values,application/vnd.ms-excel" hidden></label>
-        <button id="exportCsv">Exporter l’effectif CSV</button>
-        <button id="clearRoster" class="danger-ghost">Effacer</button>
+      <div class="toolbar wrap">
+        <button id="addPlayer" class="primary" type="button">Ajouter une joueuse</button>
+        <button id="loadExample" type="button">Charger un exemple</button>
+        <label class="button-like" for="csvInput">Importer CSV</label>
+        <input id="csvInput" type="file" accept=".csv,text/csv" hidden>
+        <button id="exportCsv" type="button">Exporter CSV</button>
+        <button id="clearRoster" class="danger-outline" type="button">Effacer</button>
       </div>
 
-      <details class="help-card">
+      <details class="card compact">
         <summary>Format CSV accepté</summary>
-        <p>Colonnes : <code>Nom, Positions, Rapidite, Technique, Presente, Gardienne</code>. Séparer les positions par « ; ». Valeurs permises : GK, DG, DD, MG, MC, MD, AP, ALL.</p>
+        <p>Colonnes : <code>nom,numero,presente,gardienne,positions</code>. Séparez les positions par <code>|</code>, par exemple <code>DG|MG</code>.</p>
       </details>
 
-      <div id="rosterList" class="roster-list"></div>
+      <div id="rosterEmpty" class="card empty-state">
+        <h3>Effectif vide</h3><p>Ajoutez les joueuses une à une ou chargez l’exemple.</p>
+      </div>
+      <div id="rosterList" class="roster-list" aria-live="polite"></div>
 
-      <div class="settings-card">
-        <h3>Réglages de génération</h3>
-        <label class="switch-row">
+      <section class="card settings-card">
+        <h2>Réglages de génération</h2>
+        <label class="toggle-row">
           <span><strong>Positions strictes</strong><small>Une joueuse ne sera pas placée hors de ses positions.</small></span>
           <input id="strictPositions" type="checkbox" checked>
         </label>
@@ -66,118 +67,112 @@
           <label>Période 2<select id="keeper2"></select></label>
           <label>Période 3<select id="keeper3"></select></label>
         </div>
-        <p class="hint">Si la gardienne prévue devient indisponible, l’application choisit automatiquement une remplaçante et l’indique dans les avertissements.</p>
-      </div>
+        <p class="hint">Si la gardienne prévue devient indisponible, l’application choisit une remplaçante et l’indique dans les avertissements.</p>
+      </section>
 
-      <button id="generatePlan" class="primary wide">Générer l’alignement des 6 blocs</button>
+      <div class="toolbar stacked-mobile">
+        <button id="generateAll" class="primary grow" type="button">Générer l’alignement des 6 blocs</button>
+        <button id="prepareBlockOne" class="secondary grow" type="button">Préparer manuellement le bloc 1</button>
+      </div>
     </section>
 
-    <section id="match" class="panel" aria-labelledby="match-title">
+    <section id="tab-match" class="tab-panel" aria-labelledby="Match">
       <div class="section-heading">
-        <div>
-          <p class="step">Pendant le match</p>
-          <h2 id="match-title">Alignement et ajustements</h2>
-        </div>
-        <div class="match-actions">
-          <span id="proposalNumber" class="count-pill">Proposition 1</span>
-          <button id="printPlan">Imprimer / PDF</button>
-        </div>
+        <div><p class="eyebrow green">Avant et pendant le match</p><h2>Alignement et ajustements</h2></div>
+        <button id="printPlan" type="button">Imprimer / PDF</button>
       </div>
 
-      <div id="noPlan" class="empty-state">
+      <section id="blockOneBuilder" class="card builder-card">
+        <div class="card-title-row">
+          <div><h3>Préparer le bloc 1</h3><p>Glissez une joueuse avec le doigt ou la souris. Vous pouvez aussi la toucher, puis toucher une position.</p></div>
+          <button id="resetBlockOne" type="button">Réinitialiser</button>
+        </div>
+        <div class="builder-layout">
+          <div>
+            <h4>Joueuses disponibles</h4>
+            <div id="builderPool" class="player-pool drop-zone" data-drop-kind="pool"></div>
+            <div class="builder-actions">
+              <button id="calculateRemaining" class="primary" type="button">Calculer les 5 blocs restants</button>
+              <button id="completeBlockOne" type="button">Compléter automatiquement le bloc 1</button>
+            </div>
+          </div>
+          <div id="builderField" class="soccer-field builder-field" data-block-index="0" aria-label="Terrain du bloc 1"></div>
+        </div>
+        <div class="legend"><span>🔒 placement manuel</span><span>Touchez une joueuse puis une case pour une solution sans glisser.</span></div>
+      </section>
+
+      <section id="planControls" class="card plan-controls hidden">
+        <div class="toolbar wrap">
+          <button id="newProposal" class="primary" type="button">Nouvelle proposition différente</button>
+          <button id="previousProposal" type="button">Proposition précédente</button>
+          <button id="nextProposal" type="button">Proposition suivante</button>
+          <button id="unlockFuture" type="button">Déverrouiller les blocs futurs</button>
+        </div>
+        <div id="qualityPanel" class="quality-panel" aria-live="polite"></div>
+      </section>
+
+      <div id="noPlan" class="card empty-state">
         <h3>Aucun alignement</h3>
-        <p>Créez l’effectif puis générez le plan.</p>
-        <button class="primary go-roster">Aller à l’effectif</button>
+        <p>Créez l’effectif, préparez éventuellement le bloc 1, puis lancez le calcul.</p>
+        <button class="primary" data-go-tab="effectif" type="button">Aller à l’effectif</button>
       </div>
-
-      <div id="planArea" hidden>
-        <div class="proposal-card no-print">
-          <div>
-            <p class="step">Autre proposition</p>
-            <h3>Régénérer un alignement différent</h3>
-          </div>
-          <div class="proposal-controls">
-            <label>Modifier à partir de<select id="regenerateFromBlock"></select></label>
-            <button id="regeneratePlan" class="primary">Générer une autre proposition</button>
-          </div>
-          <p class="hint">Avant le match, choisissez le bloc 1. En cours de match, choisissez le prochain bloc : les blocs antérieurs seront conservés.</p>
-        </div>
-
-        <div class="injury-card no-print">
-          <div>
-            <p class="step">Réajustement immédiat</p>
-            <h3>Blessure ou indisponibilité</h3>
-          </div>
-          <div class="injury-controls">
-            <label>Joueuse<select id="injuredPlayer"></select></label>
-            <label>Indisponible dès<select id="injuryBlock"></select></label>
-            <button id="applyInjury" class="danger">Marquer indisponible et recalculer</button>
-          </div>
-          <p class="hint">Les blocs antérieurs sont conservés. Le bloc choisi et tous les suivants sont recalculés. Pour une blessure entre deux blocs, choisissez le prochain bloc.</p>
-          <div id="unavailableList" class="unavailable-list"></div>
-        </div>
-
-        <div id="warnings" class="warnings"></div>
-        <div class="block-jump no-print" id="blockJump"></div>
-        <div id="blocks" class="blocks"></div>
-      </div>
+      <div id="blocksGrid" class="blocks-grid"></div>
     </section>
 
-    <section id="bilan" class="panel" aria-labelledby="bilan-title">
-      <div class="section-heading">
-        <div>
-          <p class="step">Contrôle</p>
-          <h2 id="bilan-title">Temps de jeu et séquence</h2>
-        </div>
-        <div class="summary-actions">
-          <button id="exportLineupCsv">Exporter l’alignement CSV</button>
-          <button id="exportJson">Sauvegarder</button>
-        </div>
-      </div>
-      <div id="summaryEmpty" class="empty-state"><p>Le bilan apparaîtra après la génération.</p></div>
-      <div id="summaryArea" hidden>
-        <div class="table-wrap"><table id="summaryTable"></table></div>
-        <h3>Changements entre blocs</h3>
-        <div id="changesList" class="changes-list"></div>
-      </div>
+    <section id="tab-bilan" class="tab-panel" aria-labelledby="Bilan">
+      <div class="section-heading"><div><p class="eyebrow green">Contrôle</p><h2>Temps de jeu et séquence</h2></div><button id="saveSnapshot" type="button">Sauvegarder</button></div>
+      <div id="summaryEmpty" class="card empty-state"><h3>Aucun bilan</h3><p>Générez d’abord un alignement.</p></div>
+      <div id="summaryContent"></div>
     </section>
   </main>
 
-  <dialog id="playerDialog">
+  <dialog id="playerDialog" class="modal">
     <form id="playerForm" method="dialog">
-      <div class="dialog-head"><h2 id="playerDialogTitle">Joueuse</h2><button type="button" id="closePlayer" class="icon-btn" aria-label="Fermer">Fermer</button></div>
+      <div class="modal-heading"><h2 id="playerDialogTitle">Ajouter une joueuse</h2><button class="icon-button" value="cancel" aria-label="Fermer">×</button></div>
       <input id="playerId" type="hidden">
-      <label>Nom<input id="playerName" required autocomplete="off" maxlength="60"></label>
-      <fieldset>
-        <legend>Positions autorisées</legend>
-        <div id="positionChecks" class="position-checks"></div>
-      </fieldset>
-      <div class="rating-grid">
-        <label>Rapidité (1–5)<input id="playerSpeed" type="number" min="1" max="5" step="0.5" value="3"></label>
-        <label>Technique (1–5)<input id="playerTechnique" type="number" min="1" max="5" step="0.5" value="3"></label>
+      <div class="form-grid">
+        <label>Nom<input id="playerName" required maxlength="40" autocomplete="off"></label>
+        <label>Numéro<input id="playerNumber" type="number" min="0" max="99" inputmode="numeric"></label>
       </div>
-      <label class="check-row"><input id="playerPresent" type="checkbox" checked> Présente au début du match</label>
-      <label class="check-row"><input id="playerGoalkeeper" type="checkbox"> Peut garder les buts</label>
-      <div class="dialog-actions"><button type="button" id="cancelPlayer">Annuler</button><button type="submit" class="primary">Enregistrer</button></div>
+      <fieldset><legend>Positions autorisées, par ordre de préférence</legend><div id="positionChoices" class="position-choices"></div></fieldset>
+      <div class="form-grid check-grid">
+        <label class="checkbox-label"><input id="playerPresent" type="checkbox" checked> Présente</label>
+        <label class="checkbox-label"><input id="playerGoalkeeper" type="checkbox"> Gardienne</label>
+      </div>
+      <div class="modal-actions"><button value="cancel" type="button" data-close-dialog="playerDialog">Annuler</button><button id="savePlayer" class="primary" value="default" type="submit">Enregistrer</button></div>
     </form>
   </dialog>
 
-  <dialog id="installDialog">
-    <div class="dialog-head"><h2>Installer gratuitement sur iPhone</h2><button type="button" id="closeInstall" class="icon-btn">Fermer</button></div>
-    <ol>
-      <li>Ouvrir l’adresse de l’application dans <strong>Safari</strong>.</li>
-      <li>Toucher <strong>Partager</strong> (carré avec flèche vers le haut).</li>
-      <li>Choisir <strong>Sur l’écran d’accueil</strong>, puis <strong>Ajouter</strong>.</li>
-    </ol>
-    <p>Après une première ouverture en ligne, l’application fonctionne hors connexion. Les données restent dans Safari sur cet appareil.</p>
+  <dialog id="conflictDialog" class="modal compact-modal">
+    <form method="dialog">
+      <h2>Position occupée</h2>
+      <p id="conflictText"></p>
+      <div class="modal-actions vertical-mobile">
+        <button value="swap" class="primary">Échanger les joueuses</button>
+        <button value="bench">Envoyer la joueuse remplacée sur le banc</button>
+        <button value="cancel">Annuler</button>
+      </div>
+    </form>
   </dialog>
 
-  <template id="playerCardTemplate">
-    <article class="player-card">
-      <div><h3 class="player-card-name"></h3><p class="player-card-meta"></p></div>
-      <div class="player-card-actions"><button class="edit-player">Modifier</button><button class="remove-player danger-ghost">Retirer</button></div>
-    </article>
-  </template>
+  <dialog id="reoptimizeDialog" class="modal compact-modal">
+    <form method="dialog">
+      <h2>Réoptimiser sans déplacer les joueuses verrouillées</h2>
+      <p>Les blocs déjà joués sont toujours conservés.</p>
+      <div class="modal-actions vertical-mobile">
+        <button value="block" class="primary">Réorganiser ce bloc</button>
+        <button value="following">Recalculer les blocs suivants</button>
+        <button value="rest">Réoptimiser le reste du match</button>
+        <button value="cancel">Annuler</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="installDialog" class="modal compact-modal">
+    <form method="dialog"><h2>Installer l’application</h2><p>Sur iPhone : ouvrez cette page dans Safari, touchez <strong>Partager</strong>, puis <strong>Ajouter à l’écran d’accueil</strong>.</p><p>Sur PC ou Android : utilisez le bouton d’installation du navigateur.</p><div class="modal-actions"><button value="ok" class="primary">Compris</button></div></form>
+  </dialog>
+
+  <div id="dragGhost" class="drag-ghost" aria-hidden="true"></div>
 
   <script src="planner.js"></script>
   <script src="app.js"></script>
